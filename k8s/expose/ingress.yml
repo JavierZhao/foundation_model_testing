@@ -1,0 +1,22 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  annotations:
+    kubernetes.io/ingress.class: haproxy
+  name: collide2v-data-ingress
+  labels: {app: collide2v, owner: zihanz}
+spec:
+  rules:
+  - host: collide2v-data.nrp-nautilus.io
+    http:
+      paths:
+      - backend:
+          service:
+            name: collide2v-data-expose
+            port:
+              number: 80
+        path: /
+        pathType: ImplementationSpecific
+  tls:
+  - hosts:
+    - collide2v-data.nrp-nautilus.io

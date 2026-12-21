@@ -1,0 +1,15 @@
+# Shared CephFS volume for COLLIDE-2V raw parquet, vectorized and preprocessed arrays.
+# Layout used by configs/paths/nrp.yaml: /data/raw, /data/processed, /data/manifests, /data/code
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: collide2v-data
+  labels: {app: collide2v, owner: zihanz}
+spec:
+  storageClassName: rook-cephfs      # us-west CephFS, same region as the UCSD GPUs
+  accessModes: [ReadWriteMany]
+  resources:
+    requests:
+      # 2Ti (grown from 1Ti on 2026-12-21): T2-all k=8192 ~1.12 TB + T2-weighted k=512 ~0.07 TB
+      # + staged parquet ~0.35 TB for 18 classes x 100k events, plus checkpoints/logs.
+      storage: 2Ti
