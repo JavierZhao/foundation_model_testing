@@ -7,8 +7,9 @@
 # k_max by pT, including the zero-weight pileup. Long-sequence variant; the weighted-only variant
 # is t2_puppi_weighted.yaml. Vectorize ONCE at k_max; smaller k come from
 # data.max_tokens={particles: k} at load time.
-# k_max = 8192: HH_4b (HF shard, PU200) has 5,873 candidates median, p99 7,155. Re-check the
-# truncation on the busiest classes once EOS access works.
+# k_max = 8192: HH_4b (HF shard, PU200) has 5,873 candidates median, p99 7,155, max 8,114, so
+# busier classes will truncate a few events. Measure on EOS before the full run; raise k_max
+# (and change the label) if the truncated fraction matters.
 
 defaults:
   - override /data: collide2v_basic
@@ -25,7 +26,10 @@ data:
   # change the label whenever any data or preprocess setting below changes
   label: "t2_puppi_all_k8192_cap100k_v1"
   max_tokens: null   # e.g. {particles: 2048} to train at smaller k on the same files
+  # batch_size (2048) is inherited from the high-level setup; full attention at ~8k tokens needs a
+  # far smaller per-GPU batch. Set it for the model/GPU before training.
   shuffle_buffer_size: 4000   # ~82k floats/sample at k_max: ~1.3 GB per buffer per worker
+  interleave_files: 18        # buffer < one file: read 18 files round-robin so batches mix classes
   to_classify:
     - "QCD_inclusive"
     - "DY_to_ll"
@@ -120,7 +124,8 @@ data:
 preprocess:
   enabled: true
   fit_num_files_per_class: 1
-  fit_max_events_per_file: 2000
+  # fit matrix = 18 classes x events x ~82k features x 4 B: 500 -> ~3 GB (2000 would be ~12 GB)
+  fit_max_events_per_file: 500
   # particles: PID / charge as integer indices (embedded by the model) instead of one-hot,
   # 10 instead of 32 features per particle; jets and leptons keep the global one-hot settings
   section_transforms:

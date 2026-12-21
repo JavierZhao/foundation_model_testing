@@ -78,6 +78,7 @@ class COLLIDE2VDataModule(LightningDataModule):
         process_to_folder: Optional[Dict[str, str]] = None,
         max_tokens: Optional[Dict[str, int]] = None,
         shuffle_buffer_size: int = 100_000,
+        interleave_files: int = 1,
     ):
         """Initialize a `COLLIDE2VDataModule`."""
         super().__init__()
@@ -102,6 +103,8 @@ class COLLIDE2VDataModule(LightningDataModule):
         # Samples held per ShuffleBuffer (train and val each, per DataLoader worker). The memory is
         # ~ buffer_size * vlen * 4 bytes, so particle-level labels need a much smaller value.
         self.shuffle_buffer_size = int(shuffle_buffer_size)
+        # Training stream only: files open at once per worker, read round-robin (1 = sequential).
+        self.interleave_files = int(interleave_files)
 
         self.vlen = compute_vlen(self.datasets_config)
 
@@ -209,7 +212,7 @@ class COLLIDE2VDataModule(LightningDataModule):
             self.trainstream = LocalVectorDataset(os.path.join(self.paths["eos_preproc_dir"], "train"),
                                                   per_class_limit=self.train_val_test_split_per_class[0],
                                                   shuffle_file_order=True, classnames=self.classnames, folder_map=self.folder,
-                                                  column_index=self.column_index)
+                                                  column_index=self.column_index, interleave_files=self.interleave_files)
             self.valstream = LocalVectorDataset(os.path.join(self.paths["eos_preproc_dir"], "val"),
                                                 per_class_limit=self.train_val_test_split_per_class[1],
                                                 shuffle_file_order=False, classnames=self.classnames, folder_map=self.folder,

@@ -12,6 +12,7 @@ import torch
 from omegaconf import OmegaConf
 
 from src.data.feature_slicing import slice_feature_map
+from src.data.datasets import LocalVectorDataset
 from src.data.utils import build_vectors_batch
 from src.models.components.transformer import TinyTransformer, denormalize_count
 from src.preprocessing.normalization import MinMaxScaler, RobustScaler
@@ -259,3 +260,21 @@ def test_tiny_transformer_default_unchanged_without_categorical():
     net = TinyTransformer(fm, d_model=16, n_heads=2, num_layers=1, d_ff=32, num_classes=2)
     assert net.group_projections["jets"].in_features == 4
     assert len(net.group_embeddings) == 0
+
+
+def test_interleaved_files_same_samples_mixed_order(tmp_path):
+    """interleave_files > 1 yields the same samples (incl. per-class limits) as the sequential
+    path, but alternates between files instead of finishing one first."""
+    for c, lab in [("A", 0), ("B", 1), ("C", 2)]:
+        (tmp_path / c).mkdir()
+        for f in range(2):
+            X = np.arange(5, dtype=np.float32)[:, None] + 100 * lab + 10 * f
+            np.save(tmp_path / c / f"s{f}_x.npy", X)
+            np.save(tmp_path / c / f"s{f}_y.npy", np.full(5, lab))
+    kw = dict(per_class_limit=7, shuffle_file_order=False)
+    seq = [(float(x[0]), int(y)) for x, y in LocalVectorDataset(str(tmp_path), **kw)]
+    mix = [(float(x[0]), int(y)) for x, y in LocalVectorDataset(str(tmp_path), interleave_files=3, **kw)]
+    assert sorted(seq) == sorted(mix) and len(seq) == 21
+    file_of = lambda v: int(v) // 10              # value encodes 10*(10*class + file)
+    assert len({file_of(v) for v, _ in mix[:3]}) == 3   # first three samples: three different files
+    assert len({file_of(v) for v, _ in seq[:5]}) == 1   # sequential: one file at a time
