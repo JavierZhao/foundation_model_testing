@@ -21,9 +21,10 @@ tags: ["collide2v", "T2", "particles", "weighted", "hf_pilot"]
 
 data:
   label: "hf_pilot_t2w_k512_v1"
-  # ~550 tokens/event with full attention (d_model 512, 6 layers): 128 x 16 accumulation keeps the
-  # effective batch at 2048 and fits a 24 GB GPU in bf16
-  batch_size: 128
+  # ~526 tokens/event, full attention, d_model 512, 6 layers, bf16: measured 3.5 GiB peak at
+  # batch 64 (RTX 3080); 128 ran out of memory on an 11 GB NRP GPU. 64 x 32 accumulation keeps
+  # the effective batch at 2048 and fits any NRP GPU.
+  batch_size: 64
   train_val_test_split_per_class: [18_000, 4_000, 4_000]
   to_classify:
     - "QCD_inclusive"
@@ -77,4 +78,4 @@ preprocess:
       charge: index
 
 trainer:
-  accumulate_grad_batches: 16
+  accumulate_grad_batches: 32
