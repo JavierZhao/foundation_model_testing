@@ -69,6 +69,30 @@ def load_feature_map(path: str):
 
 
 ##########################################
+# Transform resolution (single source of truth)
+##########################################
+
+def transforms_for_section(feature_transforms, section_name=None, section_transforms=None):
+    """Return the {feature_group: transform} mapping that applies inside one feature-map section.
+
+    ``feature_transforms`` is the global mapping (``preprocess.feature_transforms``).
+    ``section_transforms`` optionally overrides it per section, e.g.
+    ``{"particles": {"pid": "index", "charge": "index"}}`` keeps one-hot for jets/leptons while
+    particles get compact integer indices. Every place that derives the expanded layout
+    (column names, groups, transforms, output size) must go through this function.
+    """
+    merged = dict(feature_transforms or {})
+    if section_transforms and section_name in section_transforms:
+        merged.update(dict(section_transforms[section_name]))
+    return merged
+
+
+def num_index_embeddings(group):
+    """Embedding table size for an index-encoded group: categories + padding (index 0)."""
+    return len(CATEGORY_MAP[group]) + 1
+
+
+##########################################
 # Expand Columns According to Transform Rules
 ##########################################
 
@@ -89,6 +113,8 @@ def expand_feature_columns(columns, feature_transforms, return_groups=False):
             categories = CATEGORY_MAP[group]
             for cat in categories:
                 expanded.append((f"{col}_is_{cat}", group))
+        elif transform == "index":
+            expanded.append((f"{col}_idx", group))
         else:
             expanded.append((col, group))
     if return_groups:
@@ -101,13 +127,21 @@ def expand_feature_columns(columns, feature_transforms, return_groups=False):
 # Build New Feature Map Preserving Structure
 ##########################################
 
-def build_expanded_feature_map(original_feature_map, feature_transforms):
+def build_expanded_feature_map(original_feature_map, feature_transforms, section_transforms=None):
     new_feature_map = OrderedDict()
     current_index = 0
 
     for section_name, section in original_feature_map.items():
         raw_columns = section["columns"]
-        expanded_columns = expand_feature_columns(raw_columns, feature_transforms)
+        sec_tf = transforms_for_section(feature_transforms, section_name, section_transforms)
+        expanded_with_groups = expand_feature_columns(raw_columns, sec_tf, return_groups=True)
+        expanded_columns = [name for name, _ in expanded_with_groups]
+        # Index-encoded columns, with their embedding table size (index 0 = padding).
+        categorical = {
+            name: num_index_embeddings(group)
+            for name, group in expanded_with_groups
+            if sec_tf.get(group, "identity") == "index"
+        }
 
         raw_topk = section.get("topk", None)
         topk_internal = raw_topk if raw_topk is not None else 1  # treat None as 1 internally
@@ -129,6 +163,8 @@ def build_expanded_feature_map(original_feature_map, feature_transforms):
             "topk": topk,
             "count": has_count
         }
+        if categorical:
+            new_section["categorical"] = categorical
 
         new_feature_map[section_name] = new_section
         current_index += total_features

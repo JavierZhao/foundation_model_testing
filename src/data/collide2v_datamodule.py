@@ -10,6 +10,7 @@ from torch.utils.data import (
 )
 
 from src.data.datasets import LocalVectorDataset, ShuffleBuffer
+from src.data.feature_slicing import slice_feature_map
 from src.data.utils import (
     compute_vlen,
     get_all_cols,
@@ -75,6 +76,8 @@ class COLLIDE2VDataModule(LightningDataModule):
         preprocess: Optional[Dict[str, Any]] = None,
         to_classify: Optional[List[str]] = None,
         process_to_folder: Optional[Dict[str, str]] = None,
+        max_tokens: Optional[Dict[str, int]] = None,
+        shuffle_buffer_size: int = 100_000,
     ):
         """Initialize a `COLLIDE2VDataModule`."""
         super().__init__()
@@ -91,6 +94,14 @@ class COLLIDE2VDataModule(LightningDataModule):
         self.datasets_config = datasets_config or {}
         self.preprocess_cfg = preprocess or {}
         self.process_to_folder = process_to_folder or {}
+        # Keep only the first k objects of these sections at load time, e.g. {"particles": 512}.
+        # Lets one dataset vectorized at k_max serve every smaller k (None = use everything).
+        self.max_tokens = dict(max_tokens) if max_tokens else None
+        self.feature_map: Optional[Dict[str, Any]] = None  # set in setup(); read by the model
+        self.column_index = None
+        # Samples held per ShuffleBuffer (train and val each, per DataLoader worker). The memory is
+        # ~ buffer_size * vlen * 4 bytes, so particle-level labels need a much smaller value.
+        self.shuffle_buffer_size = int(shuffle_buffer_size)
 
         self.vlen = compute_vlen(self.datasets_config)
 
@@ -194,15 +205,19 @@ class COLLIDE2VDataModule(LightningDataModule):
             self.folder,
         ):
             print(f"🟡 Preprocessed data found — using from {self.paths['eos_preproc_dir']}")
+            self._setup_feature_map()
             self.trainstream = LocalVectorDataset(os.path.join(self.paths["eos_preproc_dir"], "train"),
                                                   per_class_limit=self.train_val_test_split_per_class[0],
-                                                  shuffle_file_order=True, classnames=self.classnames, folder_map=self.folder)
+                                                  shuffle_file_order=True, classnames=self.classnames, folder_map=self.folder,
+                                                  column_index=self.column_index)
             self.valstream = LocalVectorDataset(os.path.join(self.paths["eos_preproc_dir"], "val"),
                                                 per_class_limit=self.train_val_test_split_per_class[1],
-                                                shuffle_file_order=False, classnames=self.classnames, folder_map=self.folder)
+                                                shuffle_file_order=False, classnames=self.classnames, folder_map=self.folder,
+                                                column_index=self.column_index)
             self.teststream = LocalVectorDataset(os.path.join(self.paths["eos_preproc_dir"], "test"),
                                                  per_class_limit=self.train_val_test_split_per_class[2],
-                                                 shuffle_file_order=False, classnames=self.classnames, folder_map=self.folder)
+                                                 shuffle_file_order=False, classnames=self.classnames, folder_map=self.folder,
+                                                column_index=self.column_index)
         else:
             raise RuntimeError(
                 f"❌ Preprocessed data not found in {self.paths['eos_preproc_dir']} or not enough files present.\n"
@@ -210,8 +225,22 @@ class COLLIDE2VDataModule(LightningDataModule):
                 f"to generate normalized .npy files before training."
             )
 
-        self.shuffled_train = ShuffleBuffer(self.trainstream, buffer_size=100000)
-        self.shuffled_val = ShuffleBuffer(self.valstream, buffer_size=100000)
+        self.shuffled_train = ShuffleBuffer(self.trainstream, buffer_size=self.shuffle_buffer_size)
+        self.shuffled_val = ShuffleBuffer(self.valstream, buffer_size=self.shuffle_buffer_size)
+
+    def _setup_feature_map(self) -> None:
+        """Load the preprocessed feature map and apply ``max_tokens`` slicing, if any."""
+        fm_path = os.path.join(self.paths["eos_preproc_dir"], "feature_map.json")
+        if not os.path.exists(fm_path):
+            if self.max_tokens:
+                raise FileNotFoundError(f"max_tokens needs {fm_path}")
+            return
+        with open(fm_path) as f:
+            fm = json.load(f)
+        self.column_index, self.feature_map = slice_feature_map(fm, self.max_tokens)
+        if self.column_index is not None:
+            self.vlen = int(len(self.column_index))
+            print(f"🟢 Slicing sections {self.max_tokens} at load time → vlen = {self.vlen}")
 
     def train_dataloader(self) -> DataLoader[Any]:
         """Create and return the train dataloader.

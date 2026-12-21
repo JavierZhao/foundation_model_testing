@@ -98,6 +98,24 @@ def _pack_leading_batch(pt, *others, fill: float):
 # ============================================================
 
 
+def _selection_mask(batch: dict, spec: dict, name: str):
+    """Jagged bool mask from an optional ``select: {column, min}`` spec (None if absent).
+
+    Keeps objects with ``column > min``. The column must be one of the group's ``cols`` so it is
+    read from the parquet file.
+    """
+    sel = spec.get("select") if hasattr(spec, "get") else None
+    if not sel:
+        return None
+    if spec["topk"] is None:
+        raise ValueError(f"select is only supported for object groups (topk set), not scalars ('{name}')")
+    col = sel["column"]
+    if col not in spec["cols"]:
+        raise ValueError(f"select column {col} must be listed in cols of group '{name}'")
+    return batch[col] > float(sel.get("min", 0.0))
+
+
+
 def build_vectors_batch(batch: dict, config: dict, fill: float = 0.0) -> np.ndarray:
     """
     batch: dict mapping column name → awkward.Array
@@ -111,6 +129,9 @@ def build_vectors_batch(batch: dict, config: dict, fill: float = 0.0) -> np.ndar
     for name, spec in config.items():
         cols = spec["cols"]
         topk = spec["topk"]
+        # Optional object selection before top-k, e.g. select: {column: FullReco_PUPPIPart_PuppiW, min: 0.0}
+        # keeps only objects with PuppiW > 0. The count then counts selected objects only.
+        sel = _selection_mask(batch, spec, name)
 
         if topk is None:
             # scalars (e.g. MET)
@@ -118,19 +139,22 @@ def build_vectors_batch(batch: dict, config: dict, fill: float = 0.0) -> np.ndar
             group = np.concatenate(vals, axis=1)
 
         elif topk == 1:
-            arrays = [batch[c] for c in cols]
+            arrays = [batch[c] if sel is None else batch[c][sel] for c in cols]
             group = _pack_leading_batch(*arrays, fill=fill).reshape(len(arrays[0]), -1)
 
         else:
-            arrays = [batch[c] for c in cols]
+            arrays = [batch[c] if sel is None else batch[c][sel] for c in cols]
             group = _pack_topk_batch(*arrays, k=topk, fill=fill).reshape(len(arrays[0]), -1)
 
-        features.append(group)
+        # float32 throughout: mixing in the int64 count used to promote the whole vector to float64,
+        # doubling raw storage. Counts stay exact in float32 up to 2**24.
+        features.append(np.asarray(group, dtype=np.float32))
 
         # optional count feature
         if spec.get("count", False):
-            nobj = ak.num(batch[cols[0]], axis=1).to_numpy().reshape(-1, 1)
-            features.append(nobj)
+            first = batch[cols[0]] if sel is None else batch[cols[0]][sel]
+            nobj = ak.num(first, axis=1).to_numpy().reshape(-1, 1)
+            features.append(nobj.astype(np.float32))
 
     # concatenate everything into flat vector
     return np.concatenate(features, axis=1)
@@ -167,6 +191,8 @@ def save_feature_map(config, out_dir: str, vlen: int):
             "topk": topk,
             "count": count,
         }
+        if cfg.get("select"):
+            feature_map[group_name]["select"] = cfg["select"]  # provenance only
         offset += size
 
     os.makedirs(out_dir, exist_ok=True)
@@ -189,9 +215,24 @@ def move_to_eos(local_dir: str, eos_dir: str):
     except Exception as e:
         print(f"⚠️ Move failed: {e}")
 
-def load_global_filelist() -> dict:
-    """Load the precomputed file event counts JSON from nEvents_scan."""
-    base_path = Path("/afs/.cern.ch/work/p/phploner/foundation_model_testing/src/utils/nEvents_scan/file_event_counts.json")
+def event_counts_path(path: str | None = None) -> Path:
+    """Resolve file_event_counts.json: explicit path, then $FILE_EVENT_COUNTS, then the repo copy."""
+    if path is None:
+        path = os.environ.get("FILE_EVENT_COUNTS")
+    if path is None:
+        path = Path(__file__).resolve().parents[1] / "utils" / "nEvents_scan" / "file_event_counts.json"
+    return Path(path)
+
+
+def load_global_filelist(path: str | None = None) -> dict:
+    """Load the precomputed file event counts JSON from nEvents_scan.
+
+    Lookup order: explicit ``path``; ``$FILE_EVENT_COUNTS``; the copy inside this repo
+    (``src/utils/nEvents_scan/file_event_counts.json``). The repo copy replaces a path that was
+    hardcoded to the original author's AFS area. Regenerate it with ``scan_parquet_nevent.py``
+    whenever the dataset version changes.
+    """
+    base_path = event_counts_path(path)
     if not base_path.exists():
         raise FileNotFoundError(f"Global file list not found: {base_path}")
     with open(base_path) as f:
@@ -413,7 +454,7 @@ def has_enough_events(
     train_val_test_split_per_class,
     classnames,
     folder_map,
-    event_count_json_path="src/utils/nEvents_scan/file_event_counts.json",
+    event_count_json_path=None,
 ) -> bool:
     """
     Returns True only if all splits/classes meet required total events
@@ -424,7 +465,9 @@ def has_enough_events(
         classnames: list like ["QCD", "ggHbb"]
         folder_map: mapping class_name -> folder name used in vectorized dir
         event_count_json_path: path to JSON with event counts per parquet file
+            (default: same lookup as load_global_filelist, see event_counts_path)
     """
+    event_count_json_path = str(event_counts_path(event_count_json_path))
 
     if not target or not os.path.exists(target):
         return False

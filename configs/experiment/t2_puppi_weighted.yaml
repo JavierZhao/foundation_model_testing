@@ -1,0 +1,23 @@
+# @package _global_
+
+# to execute this experiment run:
+# python src/train.py experiment=t2_puppi_weighted paths=nrp
+#
+# T2-weighted: same as t2_puppi_kmax (everything not set here comes from it), but only PUPPI
+# candidates with PuppiW > 0 are kept, then the hardest k_max by pT. The count is the number of
+# weighted candidates, so the padding mask covers them only.
+# k_max = 512: HH_4b has 176 weighted candidates median, p95 269 (HF shard, PU200).
+
+defaults:
+  - t2_puppi_kmax
+  - _self_
+
+data:
+  label: "t2_puppi_w_k512_cap100k_v1"
+  shuffle_buffer_size: 50000   # ~6.6k floats/sample: ~1.3 GB per buffer per worker
+  datasets_config:
+    particles:
+      topk: 512
+      select:
+        column: FullReco_PUPPIPart_PuppiW
+        min: 0.0     # keep PuppiW > 0

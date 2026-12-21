@@ -17,6 +17,8 @@ from math import ceil
 from pathlib import Path
 from omegaconf import DictConfig, OmegaConf
 
+from src.utils.job_args import condor_arguments, task_overrides
+
 from src.preprocessing.preprocess import PreprocessingPipeline
 
 # -----------------------------------------------------------------------------
@@ -28,6 +30,7 @@ JOB_FLAVOUR = "tomorrow"  # ~24h jobs
 
 PROJECT_DIR = Path(__file__).resolve().parents[1]
 WRAPPER_SCRIPT = PROJECT_DIR / "src/preprocessing/wrapper_preprocess.sh"
+HYDRA_OVERRIDES: list = []
 LOG_DIR = PROJECT_DIR / "logs/condor_logs/preprocessing"
 
 # -----------------------------------------------------------------------------
@@ -41,6 +44,10 @@ LOG_DIR = PROJECT_DIR / "logs/condor_logs/preprocessing"
 def main(cfg: DictConfig):
 
     print("🟢 Hydra config composed successfully")
+    # Forward this command line's Hydra overrides to every job (jobs used to drop them).
+    global HYDRA_OVERRIDES
+    HYDRA_OVERRIDES = task_overrides()
+    print(f"🟢 Hydra overrides forwarded to jobs: {HYDRA_OVERRIDES}")
     # -----------------------------------------------------------------------------
     # LOAD CONFIGS
     # -----------------------------------------------------------------------------
@@ -150,7 +157,7 @@ def submit_job(job_idx, chunk):
 
     submit_content = f"""\
 executable = {WRAPPER_SCRIPT}
-arguments  = {manifest_path} {PROJECT_DIR}
+arguments  = {condor_arguments([manifest_path, PROJECT_DIR] + HYDRA_OVERRIDES)}
 initialdir = {LOG_DIR}
 
 output = {log_out}

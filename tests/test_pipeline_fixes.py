@@ -1,0 +1,261 @@
+"""Tests for the particle-level pipeline fixes: override forwarding, float32 vectors,
+per-section index encoding, layout agreement, load-time slicing and the padding mask."""
+
+import json
+import re
+import sys
+
+import awkward as ak
+import numpy as np
+import pytest
+import torch
+from omegaconf import OmegaConf
+
+from src.data.feature_slicing import slice_feature_map
+from src.data.utils import build_vectors_batch
+from src.models.components.transformer import TinyTransformer, denormalize_count
+from src.preprocessing.normalization import MinMaxScaler, RobustScaler
+from src.preprocessing.preprocess import PreprocessingPipeline
+from src.preprocessing.transforms import index_encode
+from src.preprocessing.utils import infer_group
+from src.utils.job_args import check_manifest_folders, condor_arguments, split_job_argv
+
+PART_COLS = [f"FullReco_PUPPIPart_{c}" for c in ["PT", "Eta", "Phi", "Charge", "PID"]]
+JET_COLS = [f"FullReco_JetPuppiAK4_{c}" for c in ["PT", "Eta", "Phi", "BTag"]]
+
+
+# ----------------------------------------------------------------- job arguments
+
+def test_split_job_argv_keeps_overrides(monkeypatch):
+    argv = ["job.py", "--manifest-path", "m.json", "experiment=t2", "data.x=[1, 2]"]
+    monkeypatch.setattr(sys, "argv", list(argv))
+    path, overrides = split_job_argv()
+    assert path.endswith("m.json")
+    assert overrides == ["experiment=t2", "data.x=[1, 2]"]
+    assert sys.argv == ["job.py", "experiment=t2", "data.x=[1, 2]"]
+
+
+def test_condor_arguments_quoting():
+    assert condor_arguments(["a", "b c", "it's", 'q"']) == "\"'a' 'b c' 'it''s' 'q\"\"'\""
+
+
+def test_check_manifest_folders():
+    check_manifest_folders({"A": {}}, ["A", "B"], "lbl")
+    with pytest.raises(RuntimeError):
+        check_manifest_folders({"C": {}}, ["A", "B"], "lbl")
+
+
+# ----------------------------------------------------------------- vectorization
+
+def _batch(n=5, seed=0):
+    rng = np.random.default_rng(seed)
+    counts = rng.integers(0, 6, n)
+    m = int(counts.sum())
+    vals = {
+        "FullReco_PUPPIPart_PT": rng.exponential(2, m) + 0.1,
+        "FullReco_PUPPIPart_Eta": rng.normal(0, 2, m),
+        "FullReco_PUPPIPart_Phi": rng.uniform(-3, 3, m),
+        "FullReco_PUPPIPart_Charge": rng.choice([-1, 0, 1], m),
+        "FullReco_PUPPIPart_PID": rng.choice([0, 22, 211, -211], m),
+    }
+    return {k: ak.unflatten(v.astype(np.float32), counts) for k, v in vals.items()}, counts
+
+
+def test_build_vectors_is_float32_and_count_exact():
+    batch, counts = _batch()
+    cfg = {"particles": {"cols": PART_COLS, "topk": 4, "count": True}}
+    v = build_vectors_batch(batch, cfg)
+    assert v.dtype == np.float32
+    assert np.array_equal(v[:, -1], counts.astype(np.float32))
+
+
+# ----------------------------------------------------------------- preprocessing layout
+
+def _write_raw(tmp_path, n=40, k=6, seed=0):
+    """Raw vectorized layout: particles (topk k, count) + jets (topk 2, no count)."""
+    rng = np.random.default_rng(seed)
+    nf = len(PART_COLS)
+    counts = rng.integers(0, k + 3, n)
+    parts = np.zeros((n, k, nf), np.float32)
+    for i, c in enumerate(counts):
+        c = min(c, k)
+        parts[i, :c, 0] = np.sort(rng.exponential(2, c) + 0.1)[::-1]
+        parts[i, :c, 1] = rng.normal(0, 2, c)
+        parts[i, :c, 2] = rng.uniform(-3, 3, c)
+        parts[i, :c, 3] = rng.choice([-1, 0, 1], c)
+        parts[i, :c, 4] = rng.choice([0, 22, 211, -211], c)  # PID 0 and charge 0 are real
+    jets = np.zeros((n, 2, len(JET_COLS)), np.float32)
+    jets[:, :, 0] = rng.exponential(30, (n, 2)) + 20
+    jets[:, :, 1] = rng.normal(0, 2, (n, 2))
+    jets[:, :, 2] = rng.uniform(-3, 3, (n, 2))
+    jets[:, :, 3] = rng.integers(0, 2, (n, 2))
+    X = np.concatenate([parts.reshape(n, -1), counts[:, None].astype(np.float32), jets.reshape(n, -1)], 1)
+    p_end = k * nf + 1
+    fm = {
+        "particles": {"start": 0, "end": p_end, "columns": PART_COLS, "topk": k, "count": True},
+        "jets": {"start": p_end, "end": p_end + 2 * len(JET_COLS), "columns": JET_COLS, "topk": 2, "count": False},
+    }
+    vec = tmp_path / "vec"
+    (vec / "train" / "ProcA").mkdir(parents=True)
+    json.dump(fm, open(vec / "feature_map.json", "w"))
+    np.save(vec / "train" / "ProcA" / "f0_x.npy", X)
+    np.save(vec / "train" / "ProcA" / "f0_y.npy", np.zeros(n, np.int64))
+    return vec, X, counts, fm
+
+
+def _pipeline(tmp_path, vec, section_transforms=None):
+    cfg = {
+        "enabled": True, "mode": "fit_and_apply", "fit_num_files_per_class": 1,
+        "feature_transforms": {"pt": "log1p", "phi": "trig", "pid": "onehot", "charge": "onehot", "btag": "onehot"},
+        "feature_normalizations": {"pt": "robust", "eta": "robust", "count": "minmax"},
+    }
+    if section_transforms:
+        cfg["section_transforms"] = section_transforms
+    paths = {"eos_vec_dir": str(vec), "tmp_preproc_dir": str(tmp_path / "tmp"),
+             "eos_preproc_dir": str(tmp_path / "pre")}
+    return PreprocessingPipeline(paths=paths, preprocess_cfg=OmegaConf.create(cfg),
+                                 process_to_folder={"A": "ProcA"}, class_order=["A"])
+
+
+def test_build_vectors_select_by_column():
+    """select: {column, min} keeps objects with column > min before top-k; count counts them."""
+    batch = {
+        "PT": ak.Array([[5.0, 4.0, 3.0, 2.0], [9.0, 1.0]]),
+        "W": ak.Array([[0.0, 1.0, 0.5, 0.0], [0.0, 0.0]]),
+    }
+    spec = {"cols": ["PT", "W"], "topk": 3, "count": True, "select": {"column": "W", "min": 0.0}}
+    out = build_vectors_batch(batch, {"p": spec})
+    np.testing.assert_array_equal(out[0], [4.0, 1.0, 3.0, 0.5, 0.0, 0.0, 2.0])
+    np.testing.assert_array_equal(out[1], [0.0] * 6 + [0.0])
+    # without select: plain top-k by pT, count of all objects (old behaviour)
+    plain = build_vectors_batch(batch, {"p": {k: v for k, v in spec.items() if k != "select"}})
+    np.testing.assert_array_equal(plain[0], [5.0, 0.0, 4.0, 1.0, 3.0, 0.5, 4.0])
+
+
+def test_build_vectors_select_column_must_be_read():
+    batch = {"PT": ak.Array([[1.0]]), "W": ak.Array([[1.0]])}
+    with pytest.raises(ValueError, match="must be listed in cols"):
+        build_vectors_batch(batch, {"p": {"cols": ["PT"], "topk": 2, "select": {"column": "W"}}})
+
+
+@pytest.mark.parametrize("section_transforms", [None, {"particles": {"pid": "index", "charge": "index"}}])
+def test_expanded_layout_agrees(tmp_path, section_transforms):
+    vec, X, _, _ = _write_raw(tmp_path)
+    pl = _pipeline(tmp_path, vec, section_transforms)
+    groups = pl._expanded_column_groups()
+    names = [c for sec in pl.expanded_fm.values() for c in
+             (sec["columns"] * (sec["topk"] or 1) + (["count"] if sec["count"] else []))]
+    Xt = pl._transform_only(torch.from_numpy(X))
+    assert len(groups) == len(names) == pl.output_dim == Xt.shape[1]
+    for name, group in zip(names, groups):
+        if name == "count":
+            assert group.endswith(".count")
+            continue
+        raw = re.sub(r"(_sin|_cos|_idx|_is_-?\d+)$", "", name)  # strip the expansion suffix
+        assert group.split(".")[-1] == infer_group(raw), (name, group)
+
+
+def test_index_encoding_section_override(tmp_path):
+    vec, X, counts, _ = _write_raw(tmp_path)
+    pl = _pipeline(tmp_path, vec, {"particles": {"pid": "index", "charge": "index"}})
+    p = pl.expanded_fm["particles"]
+    assert "FullReco_PUPPIPart_PID_idx" in p["columns"]
+    assert p["categorical"] == {"FullReco_PUPPIPart_Charge_idx": 4, "FullReco_PUPPIPart_PID_idx": 22}
+    # the override is per section: jets are untouched and get no categorical entry
+    assert not any(c.endswith("_idx") for c in pl.expanded_fm["jets"]["columns"])
+    assert "categorical" not in pl.expanded_fm["jets"]
+    Xt = pl._transform_only(torch.from_numpy(X)).numpy()
+    w = len(p["columns"])
+    k = p["topk"]
+    tok = Xt[:, :k * w].reshape(len(X), k, w)
+    pid = tok[:, :, p["columns"].index("FullReco_PUPPIPart_PID_idx")]
+    valid = np.arange(k)[None] < np.minimum(counts, k)[:, None]
+    assert (pid[valid] >= 1).all() and (pid[~valid] == 0).all()
+
+
+def test_index_encode_unknown_raises():
+    with pytest.raises(ValueError):
+        index_encode(torch.tensor([211.0, 12345.0]), "pid")
+
+
+def test_full_run_writes_categorical_feature_map(tmp_path):
+    vec, *_ = _write_raw(tmp_path)
+    _pipeline(tmp_path, vec, {"particles": {"pid": "index", "charge": "index"}}).run()
+    fm = json.load(open(tmp_path / "pre" / "feature_map.json"))
+    stats = json.load(open(tmp_path / "pre" / "norm_stats.json"))
+    assert "categorical" in fm["particles"]
+    assert stats["_meta"]["num_features_expanded"] == max(s["end"] for s in fm.values())
+
+
+# ----------------------------------------------------------------- normalization at scale
+
+def test_robust_fit_above_quantile_limit():
+    x = torch.randn(17_000_000)  # torch.quantile alone rejects > 2**24 elements
+    r = RobustScaler()
+    r.fit(x)
+    assert abs(float(r.median)) < 0.01 and abs(float(r.iqr) - 1.349) < 0.01
+
+
+# ----------------------------------------------------------------- slicing and mask
+
+def _expanded_fm(k=6):
+    pcols = ["pt", "eta", "pid_idx"]
+    return {
+        "particles": {"start": 0, "end": k * 3 + 1, "columns": pcols, "topk": k, "count": True,
+                      "categorical": {"pid_idx": 22}},
+        "met": {"start": k * 3 + 1, "end": k * 3 + 3, "columns": ["met", "phi"], "topk": None, "count": False},
+    }
+
+
+def test_slice_feature_map_offsets_and_count():
+    fm = _expanded_fm(6)
+    idx, new = slice_feature_map(fm, {"particles": 2})
+    assert new["particles"]["topk"] == 2
+    assert idx.tolist() == [0, 1, 2, 3, 4, 5, 18, 19, 20]  # 2 objects, count (col 18), then met
+    assert new["met"]["start"] == 7 and new["met"]["end"] == 9
+    assert new["particles"]["categorical"] == {"pid_idx": 22}
+    assert slice_feature_map(fm, None) == (None, fm)
+    with pytest.raises(KeyError):
+        slice_feature_map(fm, {"nope": 3})
+
+
+def test_denormalize_count_inverts_minmax():
+    counts = torch.tensor([0.0, 3.0, 17.0, 250.0])
+    s = MinMaxScaler()
+    s.fit(counts)
+    x = s.transform(counts)
+    back = denormalize_count(x, "minmax", {"min": float(s.min), "max": float(s.max)})
+    assert torch.equal(back, counts)
+
+
+def test_tiny_transformer_padding_mask():
+    k = 6
+    fm = _expanded_fm(k)
+    counts = torch.tensor([0.0, 2.0, 6.0, 9.0])
+    n = len(counts)
+    x = torch.zeros(n, k * 3 + 3)
+    for i, c in enumerate(counts.tolist()):
+        c = int(min(c, k))
+        tok = x[i, :k * 3].view(k, 3)
+        tok[:c, 0] = torch.rand(c) + 0.1
+        tok[:c, 2] = torch.randint(1, 22, (c,)).float()
+    x[:, k * 3] = counts / 9.0  # minmax with min 0, max 9
+    cn = {"particles": {"type": "minmax", "params": {"min": 0.0, "max": 9.0}}}
+    net = TinyTransformer(fm, d_model=16, n_heads=2, num_layers=1, d_ff=32, num_classes=3,
+                          use_padding_mask=True, count_norm=cn).eval()
+    valid = net.token_mask(x)
+    assert valid[:, 0].all()  # event token
+    assert valid[:, 1:1 + k].sum(1).tolist() == [0, 2, 6, 6]
+    out = net(x)
+    assert out.shape == (n, 3) and torch.isfinite(out).all()
+    # padded slots must not change the output
+    x2 = x.clone()
+    x2[1, 2 * 3:k * 3] = 5.0
+    assert torch.allclose(net(x2)[1], out[1], atol=1e-5)
+
+
+def test_tiny_transformer_default_unchanged_without_categorical():
+    fm = {"jets": {"start": 0, "end": 8, "columns": ["a", "b", "c", "d"], "topk": 2, "count": False}}
+    net = TinyTransformer(fm, d_model=16, n_heads=2, num_layers=1, d_ff=32, num_classes=2)
+    assert net.group_projections["jets"].in_features == 4
+    assert len(net.group_embeddings) == 0

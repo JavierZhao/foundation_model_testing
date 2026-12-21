@@ -6,6 +6,14 @@ pin_memory: true
 
 preprocess: ${preprocess}
 
+# Keep only the first k objects of these sections when loading, e.g. {particles: 512}.
+# Vectorize once at the largest k, then slice: no re-vectorization per k. null = use everything.
+max_tokens: null
+
+# Samples per ShuffleBuffer (train and val, per worker): memory ~ size * vlen * 4 B.
+# Fine for high-level vectors (~1k floats); particle-level labels must lower it.
+shuffle_buffer_size: 100000
+
 
 # IMPORTANT: IF YOU CHANGE THE SPLITS OR ANY DATASET CONFIG, CHOOSE A NEW LABEL OR DELETE DATA FOR EXISTING LABELS TO AVOID CONFLICTS!
 label: "QCD_ggHbb_upscaled"  # label to be used for folder name of vectorized and preprocessed data

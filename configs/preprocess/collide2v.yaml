@@ -1,6 +1,8 @@
 enabled: false
 mode: fit_and_apply      # or apply_only or fit_only
 fit_num_files_per_class: 5
+fit_max_events_per_file: null   # cap events per file for the normalization fit (null = all); use ~2000 at particle level
+fit_seed: 0                     # seed for that event subsample
 
 # Preprocessing transformation methods: identity, log1p, trig, onehot
 feature_transforms:

@@ -68,6 +68,29 @@ def one_hot_encode(x: torch.Tensor, category_type: str) -> torch.Tensor:
     )
     return F.one_hot(idx_tensor, num_classes=len(categories)).float()
 
+def index_encode(x: torch.Tensor, category_type: str, valid: torch.Tensor = None) -> torch.Tensor:
+    """Map category values to integer indices 1..C (as float); 0 is reserved for padding.
+
+    Vectorized with searchsorted (one_hot_encode loops over elements in Python, which is far too
+    slow at particle level). ``valid`` marks real objects; padded slots get 0. Without ``valid``
+    every slot is treated as real. PID 0 and charge 0 are real categories, so padding can only
+    be told apart through the section's count, not from the value itself.
+    Unknown category values raise, like one_hot_encode.
+    """
+    categories = torch.tensor(sorted(CATEGORY_MAP[category_type]), dtype=x.dtype, device=x.device)
+    if valid is None:
+        valid = torch.ones_like(x, dtype=torch.bool)
+    vals = x[valid]
+    pos = torch.searchsorted(categories, vals).clamp_max(len(categories) - 1)
+    known = categories[pos] == vals
+    if not bool(known.all()):
+        bad = torch.unique(vals[~known]).tolist()
+        raise ValueError(f"Unexpected {category_type} values for index encoding: {bad}")
+    out = torch.zeros_like(x)
+    out[valid] = (pos + 1).to(x.dtype)
+    return out
+
+
 ##########################################
 # Transform Registry
 ##########################################
@@ -77,16 +100,18 @@ TRANSFORM_REGISTRY = {
     "log1p": log1p_signed,
     "trig": trig_phi,
     "onehot": one_hot_encode,
+    "index": index_encode,
 }
 
 ##########################################
 # Dispatcher
 ##########################################
 
-def apply_transform(x: torch.Tensor, transform_name: str, group_name: str = None) -> torch.Tensor:
+def apply_transform(x: torch.Tensor, transform_name: str, group_name: str = None, valid: torch.Tensor = None) -> torch.Tensor:
     """
     Apply a transform using the registry.
-    For onehot, group_name must be provided to select category mapping.
+    For onehot and index, group_name must be provided to select category mapping.
+    For index, ``valid`` (bool, same shape as x) marks real objects; padded slots become 0.
     """
     if transform_name not in TRANSFORM_REGISTRY:
         raise ValueError(f"Unknown transform '{transform_name}'. Available: {list(TRANSFORM_REGISTRY.keys())}")
@@ -97,5 +122,9 @@ def apply_transform(x: torch.Tensor, transform_name: str, group_name: str = None
         if group_name not in CATEGORY_MAP:
             raise ValueError(f"Onehot transform requested for group '{group_name}', but no CATEGORY_MAP defined.")
         return fn(x, group_name)
+    elif transform_name == "index":
+        if group_name not in CATEGORY_MAP:
+            raise ValueError(f"Index transform requested for group '{group_name}', but no CATEGORY_MAP defined.")
+        return fn(x, group_name, valid)
     else:
         return fn(x)

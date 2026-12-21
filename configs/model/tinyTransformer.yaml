@@ -11,6 +11,7 @@ num_layers: 6
 d_ff: 2048
 dropout: 0
 compile: false
+use_padding_mask: false   # true: mask padded objects (needs count: true on those groups)
 
 optimizer:
   _target_: torch.optim.AdamW

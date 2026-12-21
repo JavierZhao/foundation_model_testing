@@ -3,6 +3,21 @@
 import torch
 from typing import Dict, Optional
 
+# torch.quantile refuses inputs above 2**24 (~16.8M) elements, and particle-level groups at
+# k ~ 2048 easily exceed that. Above this many valid values, fit on a fixed-seed random subset.
+MAX_FIT_VALUES = 10_000_000
+FIT_SEED = 1234
+
+
+def _subsample_for_fit(valid: torch.Tensor, max_values: int = MAX_FIT_VALUES) -> torch.Tensor:
+    """Return ``valid`` unchanged if small enough, else a reproducible random subset."""
+    if valid.numel() <= max_values:
+        return valid
+    g = torch.Generator(device="cpu").manual_seed(FIT_SEED)
+    idx = torch.randperm(valid.numel(), generator=g)[:max_values].to(valid.device)
+    return valid[idx]
+
+
 ##########################################
 # Base Class
 ##########################################
@@ -37,7 +52,7 @@ class StandardScaler(NormalizerBase):
 
     def fit(self, x: torch.Tensor):
         mask = x != 0.0
-        valid = x[mask]
+        valid = _subsample_for_fit(x[mask])
         if valid.numel() > 0:
             self.mean = valid.mean(dim=0)
             self.std = valid.std(dim=0) + self.epsilon
@@ -72,7 +87,7 @@ class RobustScaler(NormalizerBase):
 
     def fit(self, x: torch.Tensor):
         mask = x != 0.0
-        valid = x[mask]
+        valid = _subsample_for_fit(x[mask])
         if valid.numel() > 0:
             self.median = valid.median(dim=0).values
             q75 = torch.quantile(valid, 0.75, dim=0)

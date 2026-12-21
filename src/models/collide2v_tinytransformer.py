@@ -59,6 +59,7 @@ class COLLIDE2VTransformerLitModule(LightningModule):
         optimizer: Callable,
         scheduler: Optional[Callable],
         compile: bool,
+        use_padding_mask: bool = False,
     ) -> None:
         """Initialize a `COLLIDE2VTransformerLitModule`.
 
@@ -252,9 +253,16 @@ class COLLIDE2VTransformerLitModule(LightningModule):
             num_classes = getattr(dm, "num_classes", None)
 
             eos_preproc_dir = getattr(dm, "paths", None)['eos_preproc_dir']
-            feature_map_path = os.path.join(eos_preproc_dir, "feature_map.json")
-            with open(feature_map_path, "r") as f:
-                feature_map = json.load(f)
+            # The datamodule's map reflects any max_tokens slicing; fall back to the file.
+            feature_map = getattr(dm, "feature_map", None)
+            if feature_map is None:
+                feature_map_path = os.path.join(eos_preproc_dir, "feature_map.json")
+                with open(feature_map_path, "r") as f:
+                    feature_map = json.load(f)
+
+            count_norm = None
+            if self.hparams.use_padding_mask:
+                count_norm = self._count_norm_from_stats(eos_preproc_dir, feature_map)
 
             self.normalizer = nn.Identity()
 
@@ -274,10 +282,25 @@ class COLLIDE2VTransformerLitModule(LightningModule):
                 d_ff=self.hparams.d_ff,
                 dropout=self.hparams.dropout,
                 num_classes=num_classes,
+                use_padding_mask=self.hparams.use_padding_mask,
+                count_norm=count_norm,
             )
 
         if self.hparams.compile and stage == "fit":
             self.net = torch.compile(self.net)
+
+    @staticmethod
+    def _count_norm_from_stats(eos_preproc_dir: str, feature_map: Dict[str, Any]) -> Dict[str, Any]:
+        """How each section's count column was normalized, read from norm_stats.json."""
+        with open(os.path.join(eos_preproc_dir, "norm_stats.json")) as f:
+            stats = json.load(f)
+        norm_type = stats["_meta"]["normalization_mode_per_feature_group"].get("count", "none")
+        out = {}
+        for name, sec in feature_map.items():
+            if sec.get("count", False):
+                out[name] = {"type": norm_type,
+                             "params": stats["block_group_stats"].get(f"{name}.count", {})}
+        return out
 
     def configure_optimizers(self) -> Dict[str, Any]:
         """Choose what optimizers and learning-rate schedulers to use in your optimization.

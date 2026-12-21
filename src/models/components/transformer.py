@@ -1,7 +1,31 @@
 import torch
 import torch.nn as nn
 import json
-from typing import Dict, Any, List
+from typing import Dict, Any, List, Optional
+
+
+def denormalize_count(x: torch.Tensor, norm_type: str, params: Dict[str, float]) -> torch.Tensor:
+    """Invert the count normalization written by preprocessing and round to whole objects.
+
+    Mirrors src/preprocessing/normalization.py: minmax uses (x - min) / (max - min + 1e-6);
+    robust and standard leave exact zeros untouched, so a zero maps back to zero.
+    """
+    if norm_type in (None, "none"):
+        raw = x
+    elif norm_type == "minmax":
+        raw = x * (params["max"] - params["min"] + 1e-6) + params["min"]
+    elif norm_type == "robust":
+        raw = torch.where(x != 0, x * params["iqr"] + params["median"], torch.zeros_like(x))
+    elif norm_type == "standard":
+        raw = torch.where(x != 0, x * params["std"] + params["mean"], torch.zeros_like(x))
+    else:
+        raise ValueError(f"Cannot invert count normalization '{norm_type}'")
+    return torch.round(raw).clamp_min(0)
+
+
+def type_id_safe(name: str) -> str:
+    """Group name usable as an attribute suffix."""
+    return "".join(ch if ch.isalnum() else "_" for ch in name)
 
 
 class TinyTransformer(nn.Module):
@@ -16,6 +40,11 @@ class TinyTransformer(nn.Module):
     - All tokens get a type embedding
     - No positional embeddings
     - A standard TransformerEncoder processes the tokens
+    - Index-encoded columns (feature map "categorical": {column: table size}) are embedded
+      and added to the projection of the continuous columns
+    - Optional padding mask (use_padding_mask=True): slot j of a group is real iff
+      j < count, with the count de-normalized via ``count_norm``; padded tokens are excluded
+      from attention and from the mean pooling. Default off, which keeps the old behaviour.
     """
 
     def __init__(
@@ -27,6 +56,8 @@ class TinyTransformer(nn.Module):
         d_ff: int = 256,
         dropout: float = 0.1,
         num_classes: int = 2,
+        use_padding_mask: bool = False,
+        count_norm: Optional[Dict[str, Any]] = None,
     ):
         super().__init__()
         self.feature_map = feature_map
@@ -47,6 +78,9 @@ class TinyTransformer(nn.Module):
             use_count = cfg.get("count", False)
             columns = cfg["columns"]
             token_dim = len(columns)
+            categorical = cfg.get("categorical", {}) or {}
+            cat_pos = [i for i, c in enumerate(columns) if c in categorical]
+            cont_pos = [i for i, c in enumerate(columns) if c not in categorical]
 
             if topk is None:
                 # single object
@@ -61,6 +95,9 @@ class TinyTransformer(nn.Module):
                 "token_dim": token_dim,
                 "num_tokens": num_tokens,
                 "use_count": use_count,
+                "cat_pos": cat_pos,
+                "cat_sizes": [int(categorical[columns[i]]) for i in cat_pos],
+                "cont_pos": cont_pos,
             }
             self.group_configs.append(group_entry)
 
@@ -74,8 +111,24 @@ class TinyTransformer(nn.Module):
         # ---- Projection layers ----
         # For each group, build a Linear(token_dim → d_model)
         self.group_projections = nn.ModuleDict()
+        self.group_embeddings = nn.ModuleDict()
         for cfg in self.group_configs:
-            self.group_projections[cfg["name"]] = nn.Linear(cfg["token_dim"], d_model)
+            n_cont = len(cfg["cont_pos"])
+            self.group_projections[cfg["name"]] = nn.Linear(n_cont, d_model)
+            for j, size in zip(cfg["cat_pos"], cfg["cat_sizes"]):
+                # index 0 = padding (zero vector, not trained)
+                self.group_embeddings[f"{cfg['name']}__{j}"] = nn.Embedding(size, d_model, padding_idx=0)
+            if cfg["cat_pos"]:
+                self.register_buffer(f"_cont_idx_{type_id_safe(cfg['name'])}",
+                                     torch.tensor(cfg["cont_pos"], dtype=torch.long), persistent=False)
+
+        # ---- Padding mask ----
+        self.use_padding_mask = use_padding_mask
+        self.count_norm = count_norm or {}
+        if use_padding_mask:
+            missing = [g for g in self.count_feature_groups if g not in self.count_norm]
+            if missing:
+                raise ValueError(f"use_padding_mask needs count_norm for groups {missing}")
 
         # ---- Event token projection ----
         # Number of count scalars = number of groups with count=True
@@ -141,8 +194,15 @@ class TinyTransformer(nn.Module):
             # raw top-k part must be exactly num_tokens * token_dim
             topk_tokens = topk_part.reshape(B, num_tokens, token_dim)
 
-            # project to d_model
-            proj = self.group_projections[cfg["name"]](topk_tokens)
+            # project to d_model (continuous columns) + embeddings of index-encoded columns
+            if cfg["cat_pos"]:
+                cont_idx = getattr(self, f"_cont_idx_{type_id_safe(cfg['name'])}")
+                proj = self.group_projections[cfg["name"]](topk_tokens.index_select(-1, cont_idx))
+                for j in cfg["cat_pos"]:
+                    idx = topk_tokens[..., j].round().long()
+                    proj = proj + self.group_embeddings[f"{cfg['name']}__{j}"](idx)
+            else:
+                proj = self.group_projections[cfg["name"]](topk_tokens)
 
             # add type embedding
             type_emb = self.type_embedding(
@@ -175,11 +235,32 @@ class TinyTransformer(nn.Module):
         tokens = torch.cat([event_token] + all_tokens, dim=1)  # (B, total_tokens, d_model)
         return tokens
 
+    def token_mask(self, x: torch.Tensor) -> torch.Tensor:
+        """(B, total_tokens) bool, True for real tokens, in the same order as tokenize()."""
+        B = x.shape[0]
+        parts = [torch.ones(B, 1, dtype=torch.bool, device=x.device)]  # event token
+        for cfg in self.group_configs:
+            n = cfg["num_tokens"]
+            if cfg["use_count"]:
+                spec = self.count_norm[cfg["name"]]
+                count = denormalize_count(x[:, cfg["end"] - 1], spec["type"], spec.get("params", {}))
+                slots = torch.arange(n, device=x.device).unsqueeze(0)
+                parts.append(slots < count.unsqueeze(1))
+            else:
+                parts.append(torch.ones(B, n, dtype=torch.bool, device=x.device))
+        return torch.cat(parts, dim=1)
+
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         tokens = self.tokenize(x)
         tokens = self.input_norm(tokens)
-        enc = self.encoder(tokens)
-        # Take the mean over all tokens for classification
-        cls_token = enc.mean(dim=1)
+        if not self.use_padding_mask:
+            enc = self.encoder(tokens)
+            # Take the mean over all tokens for classification
+            cls_token = enc.mean(dim=1)
+        else:
+            valid = self.token_mask(x)
+            enc = self.encoder(tokens, src_key_padding_mask=~valid)
+            w = valid.unsqueeze(-1).to(enc.dtype)
+            cls_token = (enc * w).sum(dim=1) / w.sum(dim=1).clamp_min(1.0)
         logits = self.cls_head(cls_token)
         return logits

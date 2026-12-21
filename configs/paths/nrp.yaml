@@ -1,0 +1,16 @@
+# Paths for NRP Nautilus jobs with the collide2v-data PVC mounted at /data (see k8s/).
+# The key names keep the lxplus wording (eos_data_dir, tmp_data_dir) so no code changes are needed.
+root_dir: ${oc.env:PROJECT_ROOT}
+
+# raw parquet staged from CERN EOS or HF: /data/raw/<process folder>/<shard>.parquet
+dataset_dir: /data/raw
+
+# per-job scratch (an emptyDir in the Job spec); jobs in parallel mode use $TMPDIR instead
+tmp_data_dir: /scratch
+
+# vectorized + preprocessed arrays: /data/processed/<data.label>/{vectorized,preprocessed}
+eos_data_dir: /data/processed
+
+log_dir: ${paths.root_dir}/logs/
+output_dir: ${hydra:runtime.output_dir}
+work_dir: ${hydra:runtime.cwd}

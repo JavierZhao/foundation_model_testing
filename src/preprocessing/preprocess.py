@@ -16,6 +16,7 @@ from .utils import (
     expand_feature_columns,
     infer_group,
     save_feature_map,
+    transforms_for_section,
 )
 from .transforms import apply_transform
 from .normalization import create_normalizer
@@ -70,9 +71,11 @@ class PreprocessingPipeline:
         self.original_fm = load_feature_map(self.fm_in)
         self.feature_transforms = self.cfg["feature_transforms"]
         self.feature_normalizations = self.cfg["feature_normalizations"]
+        # Optional per-section overrides, e.g. {"particles": {"pid": "index", "charge": "index"}}
+        self.section_transforms = self.cfg.get("section_transforms", None) or {}
 
         self.expanded_fm = build_expanded_feature_map(
-            self.original_fm, self.feature_transforms
+            self.original_fm, self.feature_transforms, self.section_transforms
         )
         self.expanded_columns_concat = self._concat_all_columns(self.expanded_fm)
         self.output_dim = self._infer_output_dim(self.expanded_fm)
@@ -124,6 +127,10 @@ class PreprocessingPipeline:
         """
         print("🟡 Fitting normalization stats from training subset...")
         num_files = self.cfg.get("fit_num_files_per_class", 5)
+        # Optional cap on events per file used for the fit (None = all events, the old behaviour).
+        # At particle level (k ~ 2048) loading whole files for every class needs hundreds of GB.
+        max_events = self.cfg.get("fit_max_events_per_file", None)
+        rng = np.random.default_rng(self.cfg.get("fit_seed", 0))
 
         transformed_batches = []
         for cls in self.class_order:
@@ -136,6 +143,9 @@ class PreprocessingPipeline:
             print(f"  • Class {cls}: using {len(files)} files for stats")
             for fpath in files:
                 X = self._load_raw_npy(fpath)           # [N, D_raw]
+                if max_events is not None and X.shape[0] > max_events:
+                    rows = np.sort(rng.choice(X.shape[0], size=int(max_events), replace=False))
+                    X = X[torch.from_numpy(rows)]
                 X_t = self._transform_only(X)           # [N, D_expanded]
                 transformed_batches.append(X_t)
 
@@ -283,23 +293,31 @@ class PreprocessingPipeline:
         """
         cols_out: List[torch.Tensor] = []
 
-        for _, section in self.original_fm.items():
+        for section_name, section in self.original_fm.items():
             raw_cols = section["columns"]
             topk_raw = section.get("topk", None)
             topk_internal = topk_raw if topk_raw is not None else 1
             has_count = section.get("count", False)
             num_fields_raw = len(raw_cols)
+            sec_tf = transforms_for_section(self.feature_transforms, section_name, self.section_transforms)
+
+            # Number of real objects per event (raw, un-normalized count), used to mark padded
+            # slots for index encoding. Sections without a count treat every slot as real.
+            n_obj = None
+            if has_count:
+                n_obj = X_raw[:, section["start"] + topk_internal * num_fields_raw]
 
             # Iterate over repeated objects
             for obj_idx in range(topk_internal):
                 base = section["start"] + obj_idx * num_fields_raw
+                valid = (n_obj > obj_idx) if n_obj is not None else None
                 for raw_name_idx, raw_name in enumerate(raw_cols):
                     col_idx = base + raw_name_idx
                     x = X_raw[:, col_idx]                     # [N]
                     group_name = infer_group(raw_name)
-                    transform_name = self.feature_transforms.get(group_name, "identity")
+                    transform_name = sec_tf.get(group_name, "identity")
 
-                    xt = apply_transform(x, transform_name, group_name)
+                    xt = apply_transform(x, transform_name, group_name, valid=valid)
                     if xt.dim() == 1:
                         xt = xt.unsqueeze(-1)
                     cols_out.append(xt)
@@ -349,7 +367,8 @@ class PreprocessingPipeline:
             }
 
         stats["_meta"] = {
-            "normalization_mode_per_feature_group": OmegaConf.to_container(self.feature_normalizations, resolve=True),
+            "normalization_mode_per_feature_group": OmegaConf.to_container(self.feature_normalizations, resolve=True)
+            if OmegaConf.is_config(self.feature_normalizations) else dict(self.feature_normalizations),
             "num_examples_fit": X.shape[0],
             "num_features_expanded": X.shape[1]
         }
@@ -403,9 +422,10 @@ class PreprocessingPipeline:
             topk_internal = topk_raw if topk_raw is not None else 1
             has_count = section.get("count", False)
 
+            sec_tf = transforms_for_section(self.feature_transforms, section_name, self.section_transforms)
             for _ in range(topk_internal):
                 expanded_with_groups = expand_feature_columns(
-                    raw_cols, self.feature_transforms, return_groups=True
+                    raw_cols, sec_tf, return_groups=True
                 )
 
                 for _, group in expanded_with_groups:

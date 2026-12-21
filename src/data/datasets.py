@@ -10,9 +10,12 @@ from torch.utils.data import IterableDataset
 class LocalVectorDataset(IterableDataset):
     """Stream samples from preprocessed .npy shards on EOS or local storage."""
 
-    def __init__(self, base_dir, per_class_limit=None, shuffle_file_order=True, classnames=None, folder_map=None):
+    def __init__(self, base_dir, per_class_limit=None, shuffle_file_order=True, classnames=None, folder_map=None,
+                 column_index=None):
         super().__init__()
         self.base_dir = base_dir
+        # Optional column selection (see src/data/feature_slicing.py), applied to every sample.
+        self.column_index = None if column_index is None else np.asarray(column_index, dtype=np.int64)
         self.per_class_limit = per_class_limit
         self.shuffle = shuffle_file_order
 
@@ -89,7 +92,8 @@ class LocalVectorDataset(IterableDataset):
             limit = n if remain is None else min(remain, n)
 
             for i in range(limit):
-                yield torch.from_numpy(X[i].copy()).float(), torch.tensor(y[i]).long()
+                row = X[i] if self.column_index is None else X[i, self.column_index]
+                yield torch.from_numpy(np.array(row, copy=True)).float(), torch.tensor(y[i]).long()
 
             counters[cname] += limit
 
