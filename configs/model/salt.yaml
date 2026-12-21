@@ -1,0 +1,40 @@
+# @package model
+# SAL-T (SAL-T4HEP): clustered Linformer with spatial partitioning of K/V + attention-score convolution.
+# Shared tokenizer (src/models/components/tokenizer.py) -> backbone; see src/models/collide2v_efficient.py.
+defaults:
+  - _self_
+  - scheduler: none
+
+_target_: src.models.collide2v_efficient.COLLIDE2VEfficientLitModule
+
+token_dim: 64             # tokenizer output width = backbone in_dim
+use_padding_mask: true    # mask padded objects (needs count: true on padded groups)
+compile: false
+
+# Paper / README setting for jets (150-200 particles): d_model 16, d_ff 16, 4 heads, proj_dim 4, 1 layer.
+# Defaults below are scaled up for ~8k-token events. seq_len is filled in from the feature map;
+# partitions are proj_dim contiguous chunks of ceil(seq_len / proj_dim) token positions.
+backbone:
+  _target_: src.models.components.salt.SALT
+  _partial_: true
+  d_model: 64
+  d_ff: 128
+  num_heads: 4
+  proj_dim: 16
+  num_layers: 2
+  cluster_E: true
+  cluster_F: true
+  share_EF: false
+  convolution: true
+  conv_filter_heights: null   # null = [1,3,5] for 1 layer, [1,3,5,7,9] otherwise (as the TF scripts)
+  aggregation: max
+  use_layer_norm: false       # false = DynamicTanh (SAL-T default)
+  ffn_activation: relu
+
+optimizer:
+  _target_: torch.optim.AdamW
+  _partial_: true
+  lr: 2e-4
+  weight_decay: 1e-2
+  eps: 1e-09
+  betas: [0.9, 0.999]

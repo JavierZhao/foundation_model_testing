@@ -1,0 +1,44 @@
+# @package model
+# PHAT-JeT: patch hierarchical attention (local MHSA in patches + patch-token messages + GMP + eta pooling).
+# Shared tokenizer (src/models/components/tokenizer.py) -> backbone; see src/models/collide2v_efficient.py.
+defaults:
+  - _self_
+  - scheduler: none
+
+_target_: src.models.collide2v_efficient.COLLIDE2VEfficientLitModule
+
+token_dim: 64             # tokenizer output width = backbone in_dim
+use_padding_mask: true    # mask padded objects (needs count: true on padded groups)
+compile: false
+
+# TF presets (train_PHAT_JeT.py --model_size): small = enc_dims [16], heads [4], patch [25], cpe_k 8;
+# medium = [12,24,32] / [4,4,4] / patch 25 / strides [2,2]. Defaults below are scaled for ~8k tokens.
+# grid_size is in the tokenizer's coordinate units: eta is robust-normalized, phi in radians.
+backbone:
+  _target_: src.models.components.phat_jet.PHATJeT
+  _partial_: true
+  enc_dims: [64, 128]
+  enc_layers: [1, 1]
+  enc_heads: [4, 8]
+  enc_patch_sizes: [64, 64]
+  enc_strides: [4]
+  cpe_k: 8
+  grid_size: 0.1
+  max_grid_cells: 1024
+  use_cpe: true
+  use_pool: true
+  dropout: 0.0
+  aggregation: max
+  ffn_activation: gelu
+  use_patch_messages: true
+  patch_tokenizer_mode: mean   # mean | max | flatten_dense | learned_pool
+  message_proj: true
+  message_gated: false
+
+optimizer:
+  _target_: torch.optim.AdamW
+  _partial_: true
+  lr: 2e-4
+  weight_decay: 1e-2
+  eps: 1e-09
+  betas: [0.9, 0.999]

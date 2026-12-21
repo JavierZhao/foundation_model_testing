@@ -1,0 +1,33 @@
+# @package model
+# JEDI-Linear: O(N) global-mean interaction + channel mixing (MLP-Mixer-like, BatchNorm).
+# Shared tokenizer (src/models/components/tokenizer.py) -> backbone; see src/models/collide2v_efficient.py.
+defaults:
+  - _self_
+  - scheduler: none
+
+_target_: src.models.collide2v_efficient.COLLIDE2VEfficientLitModule
+
+token_dim: 64             # tokenizer output width = backbone in_dim
+use_padding_mask: true    # mask padded objects (needs count: true on padded groups)
+compile: false
+
+# TF presets: small = emb 16, 1 block, channel_hidden 16, head [16], dropout 0;
+# medium (script default) = emb 16, 2 blocks, channel_hidden 64, head [64, 32], dropout 0.1.
+backbone:
+  _target_: src.models.components.jedi_linear.JEDILinear
+  _partial_: true
+  variant: classifier          # classifier | matched
+  embedding_dim: 64
+  num_blocks: 2
+  channel_hidden: 256
+  aggregation: mean
+  dropout: 0.1
+  head_hidden_dims: [64, 32]
+
+optimizer:
+  _target_: torch.optim.AdamW
+  _partial_: true
+  lr: 2e-4
+  weight_decay: 1e-2
+  eps: 1e-09
+  betas: [0.9, 0.999]

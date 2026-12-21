@@ -1,0 +1,38 @@
+# @package model
+# Linformer (SAL-T4HEP / PHAT-JeT baseline): learned E/F projections over the full fixed-length sequence.
+# Shared tokenizer (src/models/components/tokenizer.py) -> backbone; see src/models/collide2v_efficient.py.
+defaults:
+  - _self_
+  - scheduler: none
+
+_target_: src.models.collide2v_efficient.COLLIDE2VEfficientLitModule
+
+token_dim: 64             # tokenizer output width = backbone in_dim
+use_padding_mask: true    # mask padded objects (needs count: true on padded groups)
+compile: false
+
+# E/F have shape (heads, seq_len, proj_dim): seq_len is filled in from the feature map (parameter
+# count grows with the number of token slots).
+backbone:
+  _target_: src.models.components.linformer.LinformerClassifier
+  _partial_: true
+  d_model: 64
+  d_ff: 128
+  num_heads: 4
+  proj_dim: 16
+  num_layers: 2
+  cluster_E: false
+  cluster_F: false
+  share_EF: false
+  convolution: false
+  aggregation: max
+  use_layer_norm: false
+  ffn_activation: relu
+
+optimizer:
+  _target_: torch.optim.AdamW
+  _partial_: true
+  lr: 2e-4
+  weight_decay: 1e-2
+  eps: 1e-09
+  betas: [0.9, 0.999]
