@@ -59,7 +59,8 @@ print("code:", os.environ["CODE_REPO"], os.environ["CODE_REF"])
 PY
 if [ "${COLLIDE2V_DEPS_BAKED:-0}" != "1" ]; then
   TORCH_PIN="torch==$(python -c 'import torch; print(torch.__version__.split("+")[0])')"
-  pip install --no-cache-dir -q -r requirements.txt "setuptools<81" "$TORCH_PIN"
+  # the pytorch images' system Python is "externally managed" (PEP 668); fine to override in a pod
+  PIP_BREAK_SYSTEM_PACKAGES=1 pip install --no-cache-dir -q -r requirements.txt "setuptools<81" "$TORCH_PIN"
 fi
 mkdir -p /data/logs
 """

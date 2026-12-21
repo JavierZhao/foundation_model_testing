@@ -10,7 +10,7 @@ FROM pytorch/pytorch:2.14.1-cuda12.6-cudnn9-runtime
 COPY requirements.txt /tmp/requirements.txt
 # pin torch to the base image's build so pip never swaps in a different CUDA wheel
 RUN TORCH_PIN="torch==$(python -c 'import torch; print(torch.__version__.split("+")[0])')" && \
-    pip install --no-cache-dir -r /tmp/requirements.txt "setuptools<81" "$TORCH_PIN" && \
+    PIP_BREAK_SYSTEM_PACKAGES=1 pip install --no-cache-dir -r /tmp/requirements.txt "setuptools<81" "$TORCH_PIN" && \
     rm /tmp/requirements.txt
 
 # tells the k8s_jobs.py bootstrap to skip `pip install`
