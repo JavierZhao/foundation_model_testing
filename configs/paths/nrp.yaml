@@ -11,6 +11,6 @@ tmp_data_dir: /scratch
 # vectorized + preprocessed arrays: /data/processed/<data.label>/{vectorized,preprocessed}
 eos_data_dir: /data/processed
 
-log_dir: ${paths.root_dir}/logs/
+log_dir: /data/logs/   # on the PVC: the code checkout in a pod is ephemeral
 output_dir: ${hydra:runtime.output_dir}
 work_dir: ${hydra:runtime.cwd}

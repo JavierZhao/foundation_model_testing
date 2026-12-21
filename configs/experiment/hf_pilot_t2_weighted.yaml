@@ -1,0 +1,80 @@
+# @package _global_
+
+# NRP pilot on Hugging Face collide-1m while CERN EOS access is pending (plan §10/§11).
+#   FILE_EVENT_COUNTS=src/utils/nEvents_scan/hf_collide1m_file_event_counts.json \
+#   python src/train.py experiment=hf_pilot_t2_weighted paths=nrp
+# Jobs: scripts/k8s_jobs.py (stages vectorize with --source hf, preprocess, train).
+#
+# Same as t2_puppi_weighted except where collide-1m differs from EOS production_final:
+#  - columns it lacks are dropped: jet NCharged/NNeutrals, electron Charge/D0/DZ,
+#    muon Charge/D0/DZ, photon EhadOverEem/IsolationVarRhoCorr;
+#  - particle PID is stored as int8 (PDG codes wrap, e.g. 211 -> -45), so it stays numeric
+#    (identity) instead of index-encoded;
+#  - HH_4b has only 2 shards on HF, too few for three splits, so it is left out (17 classes).
+# Not comparable to EOS results; this is a pipeline and infrastructure pilot.
+
+defaults:
+  - t2_puppi_weighted
+  - _self_
+
+tags: ["collide2v", "T2", "particles", "weighted", "hf_pilot"]
+
+data:
+  label: "hf_pilot_t2w_k512_v1"
+  # ~550 tokens/event with full attention (d_model 512, 6 layers): 128 x 16 accumulation keeps the
+  # effective batch at 2048 and fits a 24 GB GPU in bf16
+  batch_size: 128
+  train_val_test_split_per_class: [18_000, 4_000, 4_000]
+  to_classify:
+    - "QCD_inclusive"
+    - "DY_to_ll"
+    - "Z_to_vv_jet"
+    - "Z_to_qq_uds"
+    - "Z_to_bb"
+    - "Z_to_cc"
+    - "W_to_lv"
+    - "W_to_qq"
+    - "gamma"
+    - "QCD_bb"
+    - "tt_all-hadr"
+    - "tt_semi-lept"
+    - "tt_all-lept"
+    - "Minbias_Soft_QCD"
+    - "Upsilon_to_Leptons"
+    - "VBFHbb"
+    - "ggHtautau"
+  datasets_config:
+    jets:
+      cols:
+        - FullReco_JetPuppiAK4_PT
+        - FullReco_JetPuppiAK4_Eta
+        - FullReco_JetPuppiAK4_Phi
+        - FullReco_JetPuppiAK4_Mass
+        - FullReco_JetPuppiAK4_BTag
+    electrons:
+      cols:
+        - FullReco_Electron_PT
+        - FullReco_Electron_Eta
+        - FullReco_Electron_Phi
+        - FullReco_Electron_EhadOverEem
+        - FullReco_Electron_IsolationVarRhoCorr
+    muons:
+      cols:
+        - FullReco_MuonTight_PT
+        - FullReco_MuonTight_Eta
+        - FullReco_MuonTight_Phi
+        - FullReco_MuonTight_IsolationVarRhoCorr
+    photons:
+      cols:
+        - FullReco_PhotonTight_PT
+        - FullReco_PhotonTight_Eta
+        - FullReco_PhotonTight_Phi
+
+preprocess:
+  section_transforms:
+    particles:
+      pid: identity
+      charge: index
+
+trainer:
+  accumulate_grad_batches: 16

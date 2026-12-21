@@ -1,0 +1,16 @@
+# Builds docker/Dockerfile into this project's NRP GitLab registry
+# (gitlab-registry.nrp-nautilus.io/<namespace>/<project>:<short sha> and :latest)
+# when the Dockerfile or requirements change. Only used if the repo is mirrored to NRP GitLab.
+build-job-image:
+  image:
+    name: gcr.io/kaniko-project/executor:debug
+    entrypoint: [""]
+  script:
+    - echo "{\"auths\":{\"$CI_REGISTRY\":{\"username\":\"$CI_REGISTRY_USER\",\"password\":\"$CI_REGISTRY_PASSWORD\"}}}" > /kaniko/.docker/config.json
+    - /kaniko/executor --context "$CI_PROJECT_DIR" --dockerfile "$CI_PROJECT_DIR/docker/Dockerfile"
+      --destination "$CI_REGISTRY_IMAGE:$CI_COMMIT_SHORT_SHA" --destination "$CI_REGISTRY_IMAGE:latest"
+  rules:
+    - changes:
+        - docker/Dockerfile
+        - requirements.txt
+    - when: manual
