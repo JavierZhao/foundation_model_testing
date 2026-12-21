@@ -312,7 +312,8 @@ class COLLIDE2VTransformerLitModule(LightningModule):
         :return: A dict containing the configured optimizers and learning-rate schedulers to be used for training.
         """
         optimizer = self.hparams.optimizer(params=self.parameters())
-        if self.hparams.scheduler is not None:
+        # scheduler: none composes to an empty config ({}), not None: treat empty as "no scheduler"
+        if self.hparams.scheduler is not None and callable(self.hparams.scheduler):
             scheduler = self.hparams.scheduler(optimizer=optimizer)
             return {
                 "optimizer": optimizer,
