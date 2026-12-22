@@ -324,3 +324,20 @@ def test_every_worker_gets_every_class_evenly(tmp_path, monkeypatch):
     ys = np.concatenate([yb.numpy() for _, yb in DataLoader(ShuffleBuffer(ds, 5000), batch_size=20, num_workers=6)])
     assert len(ys) == 6000
     assert np.bincount(ys[-600:], minlength=5).min() > 60    # 120 expected
+
+
+def test_interleave_keeps_one_file_per_class_open(tmp_path):
+    """Classes with different file sizes (v2: 5k-event QCD files, 10k elsewhere) must stay evenly
+    mixed without relying on the shuffle buffer."""
+    sizes = {"a": [300] * 4, "b": [150] * 8, "c": [300] * 4}
+    for lab, (c, ns) in enumerate(sizes.items()):
+        (tmp_path / c).mkdir()
+        for f, n in enumerate(ns):
+            np.save(tmp_path / c / f"s{f}_x.npy", np.zeros((n, 1), dtype=np.float32))
+            np.save(tmp_path / c / f"s{f}_y.npy", np.full(n, lab))
+    ds = LocalVectorDataset(str(tmp_path), per_class_limit=1200, classnames=list(sizes),
+                            folder_map={c: c for c in sizes}, interleave_files=3)
+    ys = np.array([int(y) for _, y in ds])
+    assert len(ys) == 3600
+    for i in range(0, 3600, 30):                        # exact round-robin over the three classes
+        assert np.bincount(ys[i:i + 30], minlength=3).tolist() == [10, 10, 10]

@@ -122,18 +122,24 @@ class LocalVectorDataset(IterableDataset):
 
     def _iter_interleaved(self, worker_id=0, num_workers=1):
         """Round-robin over up to ``interleave_files`` open files; yields the same samples as the
-        sequential path."""
+        sequential path. With at least one slot per class, a finished file is replaced by the next
+        file of the same class, so every class keeps one file open and classes stay evenly mixed
+        even when their files differ in size."""
         pending = list(self.file_plan)
-        active = []  # [X, y, next_row, end_row]
+        active = []  # [X, y, next_row, end_row, class_dir]
+        per_class_slots = self.interleave_files >= len({f[0] for f in pending})
 
-        def open_next():
+        def open_next(prefer=None):
             while pending:
-                class_dir, fx, rows = pending.pop(0)
+                k = 0
+                if per_class_slots and prefer is not None:
+                    k = next((i for i, f in enumerate(pending) if f[0] == prefer), 0)
+                class_dir, fx, rows = pending.pop(k)
                 X = np.load(os.path.join(class_dir, fx), mmap_mode="r")
                 y = np.load(os.path.join(class_dir, fx.replace("_x.npy", "_y.npy")), mmap_mode="r")
                 start, end = self._worker_rows(len(y) if rows is None else rows, worker_id, num_workers)
                 if end > start:
-                    return [X, y, start, end]
+                    return [X, y, start, end, class_dir]
             return None
 
         while len(active) < self.interleave_files:
@@ -151,7 +157,7 @@ class LocalVectorDataset(IterableDataset):
             yield torch.from_numpy(np.array(row, copy=True)).float(), torch.tensor(y[i]).long()
             f[2] += 1
             if f[2] >= f[3]:
-                nxt = open_next()
+                nxt = open_next(prefer=f[4])
                 if nxt is None:
                     active.pop(j)
                     continue
