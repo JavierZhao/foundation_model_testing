@@ -2,7 +2,6 @@ import os
 import random
 import numpy as np
 import torch
-import math
 import json
 from torch.utils.data import IterableDataset
 
@@ -66,7 +65,7 @@ class LocalVectorDataset(IterableDataset):
         workers. (Dividing the limit by num_workers instead under-delivers every class that has
         fewer files than there are workers.)"""
         if self.per_class_limit is None:
-            return [(d, fx, None) for d, fx in self.all_files]
+            return self._alternate_classes([(d, fx, None) for d, fx in self.all_files])
         plan, taken = [], {}
         for class_dir, fx in self.all_files:
             remain = self.per_class_limit - taken.get(class_dir, 0)
@@ -77,7 +76,23 @@ class LocalVectorDataset(IterableDataset):
             taken[class_dir] = taken.get(class_dir, 0) + rows
             if rows > 0:
                 plan.append((class_dir, fx, rows))
-        return plan
+        return self._alternate_classes(plan)
+
+    def _alternate_classes(self, plan):
+        """Training only: order files class by class in turn (A1 B1 C1 A2 B2 ...), so any window of
+        ``interleave_files`` >= number of classes covers all classes."""
+        if not self.shuffle:
+            return plan
+        seen, keyed = {}, []
+        for f in plan:
+            seen[f[0]] = seen.get(f[0], 0) + 1
+            keyed.append((seen[f[0]], f))
+        return [f for _, f in sorted(keyed, key=lambda t: t[0])]   # stable: keeps the random order
+
+    @staticmethod
+    def _worker_rows(rows, worker_id, num_workers):
+        """This worker's contiguous share [start, end) of a file's rows."""
+        return rows * worker_id // num_workers, rows * (worker_id + 1) // num_workers
 
     def __iter__(self):
         # --- Worker setup ---
@@ -87,32 +102,28 @@ class LocalVectorDataset(IterableDataset):
         else:
             worker_id, num_workers = worker_info.id, worker_info.num_workers
 
-        # --- Split non-overlapping chunks for each worker ---
-        per_worker = int(math.ceil(len(self.file_plan) / float(num_workers)))
-        start = worker_id * per_worker
-        end = min(start + per_worker, len(self.file_plan))
-        my_files = self.file_plan[start:end]
-
+        # Every worker reads its own slice of every file. Handing out whole files instead gives each
+        # worker only some classes and different amounts of data, so epochs end on a skewed class mix.
         if self.interleave_files > 1:
-            yield from self._iter_interleaved(my_files)
+            yield from self._iter_interleaved(worker_id, num_workers)
             return
 
         # --- Iterate files ---
-        for class_dir, fx, rows in my_files:
+        for class_dir, fx, rows in self.file_plan:
             fy = fx.replace("_x.npy", "_y.npy")
 
             # Memory-map (efficient lazy loading)
             X = np.load(os.path.join(class_dir, fx), mmap_mode="r")
             y = np.load(os.path.join(class_dir, fy), mmap_mode="r")
 
-            for i in range(len(y) if rows is None else rows):
+            for i in range(*self._worker_rows(len(y) if rows is None else rows, worker_id, num_workers)):
                 row = X[i] if self.column_index is None else X[i, self.column_index]
                 yield torch.from_numpy(np.array(row, copy=True)).float(), torch.tensor(y[i]).long()
 
-    def _iter_interleaved(self, my_files):
+    def _iter_interleaved(self, worker_id=0, num_workers=1):
         """Round-robin over up to ``interleave_files`` open files; yields the same samples as the
         sequential path."""
-        pending = list(my_files)
+        pending = list(self.file_plan)
         active = []  # [X, y, next_row, end_row]
 
         def open_next():
@@ -120,9 +131,9 @@ class LocalVectorDataset(IterableDataset):
                 class_dir, fx, rows = pending.pop(0)
                 X = np.load(os.path.join(class_dir, fx), mmap_mode="r")
                 y = np.load(os.path.join(class_dir, fx.replace("_x.npy", "_y.npy")), mmap_mode="r")
-                end = len(y) if rows is None else rows
-                if end > 0:
-                    return [X, y, 0, end]
+                start, end = self._worker_rows(len(y) if rows is None else rows, worker_id, num_workers)
+                if end > start:
+                    return [X, y, start, end]
             return None
 
         while len(active) < self.interleave_files:

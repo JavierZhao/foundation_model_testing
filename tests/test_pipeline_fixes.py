@@ -13,7 +13,7 @@ from omegaconf import OmegaConf
 from torch.utils.data import DataLoader
 
 from src.data.feature_slicing import slice_feature_map
-from src.data.datasets import LocalVectorDataset
+from src.data.datasets import LocalVectorDataset, ShuffleBuffer
 from src.data.utils import build_vectors_batch
 from src.models.components.transformer import TinyTransformer, denormalize_count
 from src.preprocessing.normalization import MinMaxScaler, RobustScaler
@@ -299,3 +299,28 @@ def test_per_class_limit_does_not_depend_on_num_workers(tmp_path, interleave_fil
         seen[nw] = sorted(got)
         assert len(set(got)) == len(got)                # no event twice
     assert all(s == seen[0] for s in seen.values())     # same events for every worker count
+
+
+def test_every_worker_gets_every_class_evenly(tmp_path, monkeypatch):
+    """Workers must see the same class mix and finish together; otherwise the last optimizer steps of
+    each epoch train on a few classes only."""
+    sizes = {f"c{i}": ns for i, ns in enumerate([[600, 600], [200, 500, 500], [900, 300], [1200], [700, 100, 400]])}
+    for lab, (c, ns) in enumerate(sizes.items()):
+        (tmp_path / c).mkdir()
+        for f, n in enumerate(ns):
+            np.save(tmp_path / c / f"s{f}_x.npy", np.arange(n, dtype=np.float32)[:, None])
+            np.save(tmp_path / c / f"s{f}_y.npy", np.full(n, lab))
+    ds = LocalVectorDataset(str(tmp_path), per_class_limit=1200, classnames=list(sizes),
+                            folder_map={c: c for c in sizes}, interleave_files=5)
+    # files alternate between classes, so any window of open files covers all of them
+    assert len({d for d, _, _ in ds.file_plan[:5]}) == 5
+    for w in range(6):
+        info = type("Info", (), {"id": w, "num_workers": 6})()
+        monkeypatch.setattr(torch.utils.data, "get_worker_info", lambda info=info: info)
+        counts = np.bincount([int(y) for _, y in ds], minlength=5)
+        assert abs(counts - 200).max() <= 3             # 1200 / 6 workers, +-1 per file
+    monkeypatch.undo()
+    # end to end: the last 10% of an epoch still holds every class in roughly equal numbers
+    ys = np.concatenate([yb.numpy() for _, yb in DataLoader(ShuffleBuffer(ds, 5000), batch_size=20, num_workers=6)])
+    assert len(ys) == 6000
+    assert np.bincount(ys[-600:], minlength=5).min() > 60    # 120 expected
