@@ -71,6 +71,9 @@ Your wandb key for cluster jobs lives in a Kubernetes secret named `zz-c2v-wandb
 - HF `collide-1m` differs from EOS `production_final`: missing high-level columns, int8 PIDs, and **no PuppiW
   in any minbias or upsilon shard (both FullReco and L1T)**. A feature that exists for some classes and not
   others leaks the label. See the header of `configs/experiment/hf_pilot_t2_weighted.yaml`.
+  HF is an older version than EOS `production_final`; on EOS (per the dataloader maintainer) PIDs are int32,
+  PuppiW exists for every class, and files carry a `dataset_version` tag (`collide2v_v2.0`, with six processes
+  still v1.0-only). Never mix versions across classes without checking that the features agree.
 - `model/scheduler=none` used to crash training (fixed); the default `logger=mlflow` fails with current
   mlflow's file store, so use `logger=wandb` (the k8s train stage does) or `logger=csv`.
 - NRP rejects memory limits above 1.2× the request; `k8s_jobs.py` handles it.

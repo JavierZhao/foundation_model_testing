@@ -14,11 +14,11 @@ Hugging Face `fastmachinelearning/collide-1m` (`src/data/hf_source.py`; counts i
 `L1T_JetPuppiAK4_*`, `L1T_JetPuppiAK8_*`, `L1T_Electron_*`, `L1T_MuonTight_*`, `L1T_PhotonTight_*`,
 `L1T_PUPPIMET_*`, `L1T_PUPPIPart_*`, `L1T_PFCand_*`.
 
-- Signal: `HH_4b`, only **2 shards (19,984 events)** on HF. Use both; split by events, not files, if the
+- Signal: `HH_4b`, only **2 shards (19,984 events)** on HF (EOS has 20M events, once access works). Use both; split by events, not files, if the
   file-level split leaves too few (that needs a small change, discuss first). More signal comes with EOS.
 - Backgrounds: `QCD_HT50toInf` (100 shards) and `minbias` (100 shards, 1M events). The trigger rate is defined
   on minbias (it stands in for zero-bias data at PU 200).
-- **Leakage trap:** minbias shards have **no `L1T_PUPPIPart_PuppiW`** (and no FullReco PuppiW), while the other
+- **Leakage trap (HF only; EOS has PuppiW for minbias):** HF minbias shards have **no `L1T_PUPPIPart_PuppiW`** (and no FullReco PuppiW), while the other
   classes do. Never use PuppiW as a feature or a selection in this study, or the model will learn "column
   missing = background". Check every feature you add for the same problem (schema scan code: ask Zihan or see
   the plan §10).
