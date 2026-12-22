@@ -171,6 +171,36 @@ def pod_spec(a, command: str, cpu: str, mem: str, scratch: str, gpu: int, env: d
     }
 
 
+A100 = "nvidia.com/a100"
+
+
+def a100_in_use(pods: list, owner: str) -> int:
+    """A100s requested by an owner's pending or running collide2v pods."""
+    n = 0
+    for p in pods:
+        if (p["metadata"].get("labels") or {}).get("owner") != k8s_name(owner):
+            continue
+        if p.get("status", {}).get("phase") not in ("Pending", "Running"):
+            continue
+        for c in p["spec"].get("containers", []):
+            n += int(((c.get("resources") or {}).get("requests") or {}).get(A100, 0))
+    return n
+
+
+def check_a100_cap(a, live_pods: Optional[list] = None) -> None:
+    """Refuse a submission that would take the owner over the agreed A100 share (pending pods count)."""
+    if a.stage != "train" or a.gpu_resource != A100:
+        return
+    if live_pods is None:
+        out = subprocess.check_output(["kubectl", "get", "pods", "-l", "app=collide2v", "-o", "json"], timeout=60)
+        live_pods = json.loads(out)["items"]
+    used = a100_in_use(live_pods, a.owner)
+    if used + a.gpus > a.a100_cap:
+        sys.exit(f"refused: {a.owner} has {used} A100(s) pending/running; {a.gpus} more would exceed the cap of "
+                 f"{a.a100_cap} (agreed share; see docs/onboarding.md). Wait for a job to finish, or use "
+                 f"--gpu-resource nvidia.com/gpu (no cap).")
+
+
 def default_wandb_entity() -> Optional[str]:
     """$WANDB_ENTITY, else the logged-in user's default entity (nothing account-specific is committed)."""
     if os.environ.get("WANDB_ENTITY"):
@@ -257,6 +287,8 @@ def main(argv=None):
     ap.add_argument("--gpu-resource", default="nvidia.com/gpu",
                     help="train: GPU resource name; NRP names some models separately, e.g. nvidia.com/a100, "
                          "nvidia.com/a40, nvidia.com/rtxa6000 (an A100 request as nvidia.com/gpu never schedules)")
+    ap.add_argument("--a100-cap", type=int, default=int(os.environ.get("C2V_A100_CAP", 4)),
+                    help="train: most A100s one owner may have pending or running (agreed share: 4)")
     ap.add_argument("--gpu-product", nargs="*", default=None, help="train: allowed nvidia.com/gpu.product values")
     ap.add_argument("--shm", default="16Gi", help="train: /dev/shm size for DataLoader workers")
     ap.add_argument("--pvc", default="collide2v-data")
@@ -286,6 +318,7 @@ def main(argv=None):
         Path(a.output).write_text(doc)
         print(f"wrote {a.output}", file=sys.stderr)
     if a.apply:
+        check_a100_cap(a)
         subprocess.run(["kubectl", "apply", "-f", "-"], input=doc, text=True, check=True)
     elif not a.output:
         sys.stdout.write(doc)

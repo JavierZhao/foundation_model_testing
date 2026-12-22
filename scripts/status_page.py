@@ -328,6 +328,12 @@ def main(argv=None):
     if data.exists():
         st = os.statvfs(data)
         pvc = {"size": st.f_blocks * st.f_frsize, "used": (st.f_blocks - st.f_bfree) * st.f_frsize}
+    if data.exists():  # machine-readable copy for scripts/daily_report.py
+        summ = data / "status" / "summary.json"
+        summ.parent.mkdir(parents=True, exist_ok=True)
+        tmp = summ.with_name(f".{summ.name}.tmp")
+        tmp.write_text(json.dumps({"updated": _now().isoformat(), "data": data_rows, "pvc": pvc}, indent=1))
+        os.replace(tmp, summ)
     out = Path(a.out) if a.out else data / "status" / "index.html"
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = out.with_name(f".{out.name}.tmp")

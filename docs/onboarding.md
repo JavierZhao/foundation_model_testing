@@ -41,6 +41,9 @@ Your wandb key for cluster jobs lives in a Kubernetes secret named `zz-c2v-wandb
 - **Job status:** https://collide2v-data.nrp-nautilus.io/status/ (every Job labelled `app=collide2v`,
   updated every 5 min: state, progress, pending/failure reasons, data folders, wandb links).
 - **Runs and metrics:** wandb, entity `zihanzhao0117-uc-san-diego`, project `collide2v`, grouped by data label.
+- **Daily report:** a page with what ran, finished and failed, wandb runs and commits of the last 24 h
+  (ask Zihan for the link). An hourly check repairs routine failures (evicted pods, download errors) and
+  logs them; anything else is raised with Zihan.
 - **Plan and literature:** the research plan (ask Zihan for the link); its §10–§11 hold the current status.
 
 ## 4. Conventions
@@ -55,6 +58,8 @@ Your wandb key for cluster jobs lives in a Kubernetes secret named `zz-c2v-wandb
   pod logs to `/data/logs/jobs/`). Review the YAML before `--apply`. Pending pods count against shared quota: if
   a GPU job pends for long, check the status page before resubmitting, and never run more GPUs than agreed.
   A100s are requested as `--gpu-resource nvidia.com/a100` (namespace quota 18, shared by the whole group).
+  **GPU share: at most 4 A100s per person** (pending pods count); `k8s_jobs.py --apply` refuses a train Job
+  that would go over. Other GPU types (`nvidia.com/gpu`) have no per-person cap, but stay reasonable.
 - **Results.** Numbers come from logs or wandb, never retyped from memory. Label preliminary results as such.
   Each study keeps a short `docs/studies/<id>.md` log: what was run (wandb links), what it showed, what is next.
 - **Tests.** Every new script, config knob or model gets a test in `tests/`.

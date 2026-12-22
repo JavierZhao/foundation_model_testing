@@ -161,3 +161,41 @@ def test_status_file_callback(tmp_path, monkeypatch):
     assert rec["metrics"] == {"val/acc": 0.75}  # NaN dropped
     cb.on_exception(tr, None, RuntimeError("boom"))
     assert json.loads(out.read_text())["phase"] == "failed"
+
+
+def test_a100_cap():
+    import types
+    kj = k8s_jobs
+
+    def pod(owner, phase, n, res="nvidia.com/a100"):
+        return {"metadata": {"labels": {"owner": owner}}, "status": {"phase": phase},
+                "spec": {"containers": [{"resources": {"requests": {res: str(n)}}}]}}
+    pods = [pod("zihanzhao", "Running", 2), pod("zihanzhao", "Pending", 1), pod("zihanzhao", "Succeeded", 4),
+            pod("zihanzhao", "Running", 1, "nvidia.com/gpu"), pod("alan", "Running", 4)]
+    assert kj.a100_in_use(pods, "zihanzhao") == 3
+    assert kj.a100_in_use(pods, "alan") == 4
+    a = types.SimpleNamespace(stage="train", gpu_resource="nvidia.com/a100", owner="zihanzhao", gpus=1, a100_cap=4)
+    kj.check_a100_cap(a, pods)  # 3 + 1 <= 4
+    a.gpus = 2
+    with pytest.raises(SystemExit):
+        kj.check_a100_cap(a, pods)
+    a.gpu_resource = "nvidia.com/gpu"
+    kj.check_a100_cap(a, pods)  # generic GPUs are not capped
+
+
+def test_status_page_summary_and_render(tmp_path):
+    from scripts import status_page as sp
+    job = {"metadata": {"name": "zz-c2v-a-train-x", "creationTimestamp": "2026-12-21T00:00:00Z",
+                        "labels": {"stage": "train", "owner": "a"},
+                        "annotations": {"collide2v/label": "x", "collide2v/code-ref": "abcdef123456"}},
+           "spec": {"completions": 1}, "status": {"active": 1}}
+    pend = {"metadata": {"labels": {"job-name": "zz-c2v-a-train-x"}, "creationTimestamp": "2026-12-21T00:00:00Z"},
+            "status": {"phase": "Pending", "conditions": [{"type": "PodScheduled", "status": "False",
+                                                          "message": "0/9 nodes: Insufficient nvidia.com/a100"}]}}
+    j = sp.summarise_job(job, [pend])
+    assert j["state"] == "pending" and "Insufficient" in j["reasons"][0] and j["commit"] == "abcdef12"
+    hist = sp.update_history(tmp_path / "h.json", [j])
+    hist = sp.update_history(tmp_path / "h.json", [])  # deleted from the cluster: kept, marked
+    assert hist[0]["gone"] and hist[0]["state"] == "deleted"
+    page = sp.render([j], [], None)
+    assert "zz-c2v-a-train-x" in page and "Needs attention" in page and "<script" not in page

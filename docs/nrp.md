@@ -20,7 +20,7 @@ Job names are `zz-c2v-<owner>-<stage>-<label>` (`--owner`, default `$C2V_OWNER` 
 Jobs log to wandb (project `collide2v`, your default entity; `--logger csv` to opt out) using the API key in
 the secret `zz-c2v-wandb-<owner>` (see `docs/onboarding.md`), and write a progress file for the status page.
 GPUs: the default request is the generic `nvidia.com/gpu`; A100s need `--gpu-resource nvidia.com/a100`
-(namespace quota 18, shared). Pod logs are copied to `/data/logs/jobs/<job>[-<index>].log`.
+(namespace quota 18, shared; at most 4 per person, enforced by `--apply`, `--a100-cap` to change). Pod logs are copied to `/data/logs/jobs/<job>[-<index>].log`.
 
 ## One-time setup
 
