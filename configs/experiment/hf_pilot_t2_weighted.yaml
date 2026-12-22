@@ -10,7 +10,10 @@
 #    muon Charge/D0/DZ, photon EhadOverEem/IsolationVarRhoCorr;
 #  - particle PID is stored as int8 (PDG codes wrap, e.g. 211 -> -45), so it stays numeric
 #    (identity) instead of index-encoded;
-#  - HH_4b has only 2 shards on HF, too few for three splits, so it is left out (17 classes).
+#  - HH_4b has only 2 shards on HF, too few for three splits, so it is left out;
+#  - every minbias and upsilon_to_leptons shard on HF lacks FullReco_PUPPIPart_PuppiW (checked
+#    from all shard footers), so the PuppiW selection is impossible for them and zero-filling would
+#    leak the label: both are left out. 15 classes.
 # Not comparable to EOS results; this is a pipeline and infrastructure pilot.
 
 defaults:
@@ -20,7 +23,7 @@ defaults:
 tags: ["collide2v", "T2", "particles", "weighted", "hf_pilot"]
 
 data:
-  label: "hf_pilot_t2w_k512_v1"
+  label: "hf_pilot_t2w_k512_v2"   # v2: 15 classes (v1 had 17; changes the split manifest)
   # ~526 tokens/event, full attention, d_model 512, 6 layers, bf16: measured 3.5 GiB peak at
   # batch 64 (RTX 3080); 128 ran out of memory on an 11 GB NRP GPU. 64 x 32 accumulation keeps
   # the effective batch at 2048 and fits any NRP GPU.
@@ -40,8 +43,6 @@ data:
     - "tt_all-hadr"
     - "tt_semi-lept"
     - "tt_all-lept"
-    - "Minbias_Soft_QCD"
-    - "Upsilon_to_Leptons"
     - "VBFHbb"
     - "ggHtautau"
   datasets_config:

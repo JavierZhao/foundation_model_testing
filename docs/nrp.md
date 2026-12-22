@@ -26,7 +26,7 @@ Browse it read-only at https://collide2v-data.nrp-nautilus.io/ (public, no login
 
 ## HF pilot (no CERN access needed)
 
-`experiment=hf_pilot_t2_weighted`: 17 classes from Hugging Face `fastmachinelearning/collide-1m`,
+`experiment=hf_pilot_t2_weighted`: 15 classes from Hugging Face `fastmachinelearning/collide-1m`,
 PuppiW > 0 particles (k = 512) plus the high-level objects HF has. See the config header for how
 HF differs from EOS `production_final`. Shard event counts:
 `src/utils/nEvents_scan/hf_collide1m_file_event_counts.json` (regenerate with
