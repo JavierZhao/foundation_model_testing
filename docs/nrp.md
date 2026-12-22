@@ -13,6 +13,14 @@ each stage is one Kubernetes Job rendered by `scripts/k8s_jobs.py`; every pod ru
 ```
 
 Browse it read-only at https://collide2v-data.nrp-nautilus.io/ (public, no login; `k8s/expose/`).
+Job status (state, progress, pending/failure reasons, data folders, wandb links; refreshed every 5 minutes)
+at https://collide2v-data.nrp-nautilus.io/status/ (`scripts/status_page.py`, deployed by `k8s/status/status.yaml`).
+
+Job names are `zz-c2v-<owner>-<stage>-<label>` (`--owner`, default `$C2V_OWNER` or your login name). Train
+Jobs log to wandb (project `collide2v`, your default entity; `--logger csv` to opt out) using the API key in
+the secret `zz-c2v-wandb-<owner>` (see `docs/onboarding.md`), and write a progress file for the status page.
+GPUs: the default request is the generic `nvidia.com/gpu`; A100s need `--gpu-resource nvidia.com/a100`
+(namespace quota 18, shared). Pod logs are copied to `/data/logs/jobs/<job>[-<index>].log`.
 
 ## One-time setup
 

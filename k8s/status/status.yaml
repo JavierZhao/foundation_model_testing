@@ -1,0 +1,83 @@
+# Job status page: https://collide2v-data.nrp-nautilus.io/status/
+# A CronJob runs scripts/status_page.py every 5 minutes with a read-only service account (get/list
+# Jobs and pods in this namespace; it only reads those labelled app=collide2v) and writes
+# /data/status/index.html on the PVC, which the file browser (k8s/expose/) serves.
+#
+# Deploy / update (re-run the first line whenever scripts/status_page.py changes):
+#   kubectl create configmap zz-c2v-status-script --from-file=status_page.py=scripts/status_page.py \
+#     --dry-run=client -o yaml | kubectl apply -f -
+#   kubectl apply -f k8s/status/status.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: zz-c2v-status
+  labels: {app: collide2v-status, owner: zihanzhao}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: zz-c2v-status-read
+  labels: {app: collide2v-status, owner: zihanzhao}
+rules:
+- apiGroups: ["batch"]
+  resources: ["jobs"]
+  verbs: ["get", "list"]
+- apiGroups: [""]
+  resources: ["pods"]
+  verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: zz-c2v-status-read
+  labels: {app: collide2v-status, owner: zihanzhao}
+subjects:
+- kind: ServiceAccount
+  name: zz-c2v-status
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: zz-c2v-status-read
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: zz-c2v-status
+  labels: {app: collide2v-status, owner: zihanzhao}
+spec:
+  schedule: "*/5 * * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 2
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 240
+      ttlSecondsAfterFinished: 600
+      template:
+        metadata:
+          labels: {app: collide2v-status}   # not app=collide2v: keeps it off its own page
+        spec:
+          serviceAccountName: zz-c2v-status
+          restartPolicy: Never
+          containers:
+          - name: status
+            image: python:3.12-slim
+            command: ["python", "/app/status_page.py", "--source", "incluster", "--data", "/data"]
+            resources:
+              requests: {cpu: 100m, memory: 256Mi}
+              limits: {cpu: 120m, memory: 307Mi}
+            volumeMounts:
+            - {name: data, mountPath: /data}
+            - {name: script, mountPath: /app}
+          volumes:
+          - name: data
+            persistentVolumeClaim: {claimName: collide2v-data}
+          - name: script
+            configMap: {name: zz-c2v-status-script}
+          affinity:
+            nodeAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+                nodeSelectorTerms:
+                - matchExpressions:
+                  - {key: topology.kubernetes.io/region, operator: In, values: [us-west]}
