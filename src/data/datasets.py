@@ -57,6 +57,28 @@ class LocalVectorDataset(IterableDataset):
             rng = random.Random()
             rng.shuffle(self.all_files)
 
+        self.file_plan = self._plan_files()
+
+    def _plan_files(self):
+        """[(class_dir, x_file, rows to read)] in file order; ``None`` rows = the whole file.
+
+        The per-class limit is shared out over files here, before files are split between DataLoader
+        workers. (Dividing the limit by num_workers instead under-delivers every class that has
+        fewer files than there are workers.)"""
+        if self.per_class_limit is None:
+            return [(d, fx, None) for d, fx in self.all_files]
+        plan, taken = [], {}
+        for class_dir, fx in self.all_files:
+            remain = self.per_class_limit - taken.get(class_dir, 0)
+            if remain <= 0:
+                continue
+            n = len(np.load(os.path.join(class_dir, fx.replace("_x.npy", "_y.npy")), mmap_mode="r"))
+            rows = min(remain, n)
+            taken[class_dir] = taken.get(class_dir, 0) + rows
+            if rows > 0:
+                plan.append((class_dir, fx, rows))
+        return plan
+
     def __iter__(self):
         # --- Worker setup ---
         worker_info = torch.utils.data.get_worker_info()
@@ -66,66 +88,41 @@ class LocalVectorDataset(IterableDataset):
             worker_id, num_workers = worker_info.id, worker_info.num_workers
 
         # --- Split non-overlapping chunks for each worker ---
-        per_worker = int(math.ceil(len(self.all_files) / float(num_workers)))
+        per_worker = int(math.ceil(len(self.file_plan) / float(num_workers)))
         start = worker_id * per_worker
-        end = min(start + per_worker, len(self.all_files))
-        my_files = self.all_files[start:end]
-
-        counters = {}
-
-        if self.per_class_limit is not None:
-            worker_class_limit = int(math.ceil(self.per_class_limit / float(num_workers)))
-        else:
-            worker_class_limit = None
+        end = min(start + per_worker, len(self.file_plan))
+        my_files = self.file_plan[start:end]
 
         if self.interleave_files > 1:
-            yield from self._iter_interleaved(my_files, counters, worker_class_limit)
+            yield from self._iter_interleaved(my_files)
             return
 
         # --- Iterate files ---
-        for class_dir, fx in my_files:
-            cname = os.path.basename(class_dir)
+        for class_dir, fx, rows in my_files:
             fy = fx.replace("_x.npy", "_y.npy")
 
             # Memory-map (efficient lazy loading)
             X = np.load(os.path.join(class_dir, fx), mmap_mode="r")
             y = np.load(os.path.join(class_dir, fy), mmap_mode="r")
 
-            n = len(y)
-            counters.setdefault(cname, 0)
-            remain = None if worker_class_limit is None else worker_class_limit - counters[cname]
-            if remain is not None and remain <= 0:
-                continue
-
-            limit = n if remain is None else min(remain, n)
-
-            for i in range(limit):
+            for i in range(len(y) if rows is None else rows):
                 row = X[i] if self.column_index is None else X[i, self.column_index]
                 yield torch.from_numpy(np.array(row, copy=True)).float(), torch.tensor(y[i]).long()
 
-            counters[cname] += limit
-
-    def _iter_interleaved(self, my_files, counters, worker_class_limit):
-        """Round-robin over up to ``interleave_files`` open files. Per-class limits are reserved
-        when a file is opened, in file order, so the samples taken per class match the sequential
-        path."""
+    def _iter_interleaved(self, my_files):
+        """Round-robin over up to ``interleave_files`` open files; yields the same samples as the
+        sequential path."""
         pending = list(my_files)
         active = []  # [X, y, next_row, end_row]
 
         def open_next():
             while pending:
-                class_dir, fx = pending.pop(0)
-                cname = os.path.basename(class_dir)
+                class_dir, fx, rows = pending.pop(0)
                 X = np.load(os.path.join(class_dir, fx), mmap_mode="r")
                 y = np.load(os.path.join(class_dir, fx.replace("_x.npy", "_y.npy")), mmap_mode="r")
-                counters.setdefault(cname, 0)
-                remain = None if worker_class_limit is None else worker_class_limit - counters[cname]
-                if remain is not None and remain <= 0:
-                    continue
-                limit = len(y) if remain is None else min(remain, len(y))
-                counters[cname] += limit
-                if limit > 0:
-                    return [X, y, 0, limit]
+                end = len(y) if rows is None else rows
+                if end > 0:
+                    return [X, y, 0, end]
             return None
 
         while len(active) < self.interleave_files:

@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 import torch
 from omegaconf import OmegaConf
+from torch.utils.data import DataLoader
 
 from src.data.feature_slicing import slice_feature_map
 from src.data.datasets import LocalVectorDataset
@@ -278,3 +279,23 @@ def test_interleaved_files_same_samples_mixed_order(tmp_path):
     file_of = lambda v: int(v) // 10              # value encodes 10*(10*class + file)
     assert len({file_of(v) for v, _ in mix[:3]}) == 3   # first three samples: three different files
     assert len({file_of(v) for v, _ in seq[:5]}) == 1   # sequential: one file at a time
+
+
+@pytest.mark.parametrize("interleave_files", [1, 18])
+def test_per_class_limit_does_not_depend_on_num_workers(tmp_path, interleave_files):
+    """Classes with fewer files than workers must still deliver their full per-class limit."""
+    sizes = {"a": [50, 50], "b": [30, 40, 50], "c": [100], "d": [20, 20]}   # d has less than the limit
+    for lab, (c, ns) in enumerate(sizes.items()):
+        (tmp_path / c).mkdir()
+        for f, n in enumerate(ns):
+            np.save(tmp_path / c / f"s{f}_x.npy", np.arange(n, dtype=np.float32)[:, None] + 1000 * lab + 100 * f)
+            np.save(tmp_path / c / f"s{f}_y.npy", np.full(n, lab))
+    ds = LocalVectorDataset(str(tmp_path), per_class_limit=90, classnames=list(sizes),
+                            folder_map={c: c for c in sizes}, interleave_files=interleave_files)
+    seen = {}
+    for nw in (0, 1, 3, 6):
+        got = [(float(x), int(y)) for xb, yb in DataLoader(ds, batch_size=7, num_workers=nw) for x, y in zip(xb[:, 0], yb)]
+        assert np.bincount([y for _, y in got]).tolist() == [90, 90, 90, 40]
+        seen[nw] = sorted(got)
+        assert len(set(got)) == len(got)                # no event twice
+    assert all(s == seen[0] for s in seen.values())     # same events for every worker count
