@@ -67,6 +67,15 @@ class SaveLogits(Callback):
 
         np.savez_compressed(out_path, **payload)
 
+        # also upload to wandb when it is a logger (NRP runs)
+        for lg in getattr(trainer, "loggers", []) or []:
+            if type(lg).__name__ == "WandbLogger":
+                try:
+                    lg.experiment.save(str(out_path), base_path=str(out_dir.parent), policy="now")
+                    print("[SaveTestLogitsNPZ] Uploaded test logits to wandb")
+                except Exception as e:  # never fail a finished run over an upload
+                    print(f"[SaveTestLogitsNPZ] wandb upload failed: {e}")
+
         # log to MLflow
         mlflow_logger = self.get_mlflow_logger(trainer)
         if mlflow_logger is None:

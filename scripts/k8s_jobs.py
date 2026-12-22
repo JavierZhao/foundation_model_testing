@@ -20,6 +20,7 @@ Everything else (data, outputs, logs) lives on the PVC mounted at /data (configs
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
 import math
 import os
@@ -27,7 +28,9 @@ import re
 import shlex
 import subprocess
 import sys
+import time
 from pathlib import Path
+from typing import Optional
 
 import yaml
 
@@ -128,15 +131,19 @@ def count_files(overrides, counts_path: str) -> int:
     return len(entries)
 
 
-def pod_spec(a, command: str, cpu: str, mem: str, scratch: str, gpu: int, env: dict) -> dict:
+def pod_spec(a, command: str, cpu: str, mem: str, scratch: str, gpu: int, env: dict,
+             secret_env: Optional[dict] = None) -> dict:
+    """secret_env: {ENV_NAME: (secret name, key)}, injected by reference (values never in the YAML)."""
     env_list = [{"name": k, "value": str(v)} for k, v in env.items()]
+    env_list += [{"name": k, "valueFrom": {"secretKeyRef": {"name": sec, "key": key}}}
+                 for k, (sec, key) in (secret_env or {}).items()]
     resources = {
         "requests": {"cpu": cpu, "memory": mem},
         "limits": {"cpu": scale(cpu, 1.2), "memory": scale(mem, 1.2)},
     }
     if gpu:
-        resources["requests"]["nvidia.com/gpu"] = gpu
-        resources["limits"]["nvidia.com/gpu"] = gpu
+        resources["requests"][a.gpu_resource] = gpu
+        resources["limits"][a.gpu_resource] = gpu
     mounts = [{"name": "data", "mountPath": "/data"}, {"name": "scratch", "mountPath": "/scratch"}]
     volumes = [
         {"name": "data", "persistentVolumeClaim": {"claimName": a.pvc}},
@@ -146,7 +153,7 @@ def pod_spec(a, command: str, cpu: str, mem: str, scratch: str, gpu: int, env: d
         mounts.append({"name": "dshm", "mountPath": "/dev/shm"})
         volumes.append({"name": "dshm", "emptyDir": {"medium": "Memory", "sizeLimit": a.shm}})
     terms = [{"key": "topology.kubernetes.io/region", "operator": "In", "values": [a.region]}]
-    if gpu and a.gpu_product:
+    if gpu and a.gpu_product:  # only meaningful for the generic nvidia.com/gpu resource
         terms.append({"key": "nvidia.com/gpu.product", "operator": "In", "values": a.gpu_product})
     return {
         "restartPolicy": "Never",
@@ -164,10 +171,25 @@ def pod_spec(a, command: str, cpu: str, mem: str, scratch: str, gpu: int, env: d
     }
 
 
+def default_wandb_entity() -> Optional[str]:
+    """$WANDB_ENTITY, else the logged-in user's default entity (nothing account-specific is committed)."""
+    if os.environ.get("WANDB_ENTITY"):
+        return os.environ["WANDB_ENTITY"]
+    try:
+        import wandb
+
+        return wandb.Api().default_entity
+    except Exception:
+        return None
+
+
 def render(a) -> dict:
-    overrides = a.overrides
+    overrides = list(a.overrides)
+    if a.stage == "train" and a.logger != "config" and not any(o.split("=")[0].lstrip("+~") == "logger" for o in overrides):
+        overrides.append(f"logger={a.logger}")
     cfg = compose(overrides)
     label = cfg.data.label
+    name = a.name or k8s_name("zz-c2v", a.owner, a.stage, label)
     ref = a.code_ref or git_head()
     cpu, mem, scratch = STAGE_DEFAULTS[a.stage]
     cpu, mem, scratch = a.cpu or cpu, a.memory or mem, a.scratch or scratch
@@ -176,19 +198,34 @@ def render(a) -> dict:
         "FILE_EVENT_COUNTS": f"/code/{a.event_counts}", "PYTHONUNBUFFERED": "1",
         "OMP_NUM_THREADS": cpu, "MKL_NUM_THREADS": cpu,
     }
-    meta_labels = {"app": "collide2v", "owner": a.owner, "stage": a.stage, "label": k8s_name(label)}
+    env.update({"C2V_JOB_NAME": name, "C2V_STATUS_FILE": f"/data/status/runs/{name}.json"})
+    meta_labels = {"app": "collide2v", "owner": k8s_name(a.owner), "stage": a.stage, "label": k8s_name(label)}
+    annotations = {"collide2v/label": str(label), "collide2v/code-ref": ref, "collide2v/owner": a.owner}
     ov = shlex.join(overrides)
+    # keep a copy of the pod log on the PVC: Jobs (and their logs) vanish at the TTL
+    log = f"/data/logs/jobs/{name}" + ("-${JOB_COMPLETION_INDEX}" if a.stage != "train" else "") + ".log"
+    tee = f" 2>&1 | tee -a {log}\n"
+    secret_env = {}
 
     if a.stage == "train":
-        command = f"exec python src/train.py {ov}\n"
+        if any(o == "logger=wandb" for o in overrides):
+            entity = a.wandb_entity or default_wandb_entity()
+            run_id = k8s_name(name[:48], time.strftime("%y%m%d%H%M%S"))
+            env.update({"WANDB_PROJECT": a.wandb_project, "WANDB_NAME": name, "WANDB_RUN_ID": run_id,
+                        "WANDB_NOTES": f"job {name}; label {label}; commit {ref[:10]}; owner {a.owner}"})
+            if entity:
+                env["WANDB_ENTITY"] = entity
+                annotations["collide2v/wandb-url"] = f"https://wandb.ai/{entity}/{a.wandb_project}/runs/{run_id}"
+            secret_env["WANDB_API_KEY"] = (a.wandb_secret or f"zz-c2v-wandb-{k8s_name(a.owner)}", "api-key")
+        command = f"mkdir -p /data/logs/jobs /data/status/runs\npython src/train.py {ov}{tee}"
         spec = {"backoffLimit": 0, "template": {"metadata": {"labels": meta_labels},
-                "spec": pod_spec(a, command, cpu, mem, scratch, a.gpus, env)}}
+                "spec": pod_spec(a, command, cpu, mem, scratch, a.gpus, env, secret_env)}}
     else:
         n_files = count_files(overrides, a.event_counts)
         n = a.num_chunks or max(1, math.ceil(n_files / a.files_per_pod))
         env["NUM_CHUNKS"] = n
         src = f" --source {a.source}" if a.stage == "vectorize" else ""
-        command = f"exec python scripts/k8s_task.py {a.stage}{src} -- {ov}\n"
+        command = f"mkdir -p /data/logs/jobs\npython scripts/k8s_task.py {a.stage}{src} -- {ov}{tee}"
         spec = {
             "completions": n, "parallelism": min(n, a.parallelism), "completionMode": "Indexed",
             "backoffLimitPerIndex": a.retries, "maxFailedIndexes": n,
@@ -198,7 +235,7 @@ def render(a) -> dict:
     spec["ttlSecondsAfterFinished"] = a.ttl_days * 86400
     return {
         "apiVersion": "batch/v1", "kind": "Job",
-        "metadata": {"name": a.name or k8s_name("c2v", a.stage, label), "labels": meta_labels},
+        "metadata": {"name": name, "labels": meta_labels, "annotations": annotations},
         "spec": spec,
     }
 
@@ -217,11 +254,20 @@ def main(argv=None):
     ap.add_argument("--retries", type=int, default=2, help="retries per pod index")
     ap.add_argument("--cpu"), ap.add_argument("--memory"), ap.add_argument("--scratch")
     ap.add_argument("--gpus", type=int, default=1, help="train only")
+    ap.add_argument("--gpu-resource", default="nvidia.com/gpu",
+                    help="train: GPU resource name; NRP names some models separately, e.g. nvidia.com/a100, "
+                         "nvidia.com/a40, nvidia.com/rtxa6000 (an A100 request as nvidia.com/gpu never schedules)")
     ap.add_argument("--gpu-product", nargs="*", default=None, help="train: allowed nvidia.com/gpu.product values")
     ap.add_argument("--shm", default="16Gi", help="train: /dev/shm size for DataLoader workers")
     ap.add_argument("--pvc", default="collide2v-data")
     ap.add_argument("--region", default="us-west", help="must match the PVC (rook-cephfs is us-west)")
-    ap.add_argument("--owner", default="zihanz")
+    ap.add_argument("--owner", default=os.environ.get("C2V_OWNER") or getpass.getuser(),
+                    help="your short name: in Job names, labels and the wandb secret name ($C2V_OWNER)")
+    ap.add_argument("--logger", default="wandb", choices=["wandb", "csv", "mlflow", "config"],
+                    help="train: logger (config = whatever the Hydra config says)")
+    ap.add_argument("--wandb-project", default=os.environ.get("WANDB_PROJECT", "collide2v"))
+    ap.add_argument("--wandb-entity", default=None, help="default: $WANDB_ENTITY or your wandb default entity")
+    ap.add_argument("--wandb-secret", default=None, help="k8s secret with key api-key (default zz-c2v-wandb-<owner>)")
     ap.add_argument("--name", default=None)
     ap.add_argument("--ttl-days", type=int, default=3)
     ap.add_argument("-o", "--output", default=None)

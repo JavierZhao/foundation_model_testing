@@ -6,6 +6,7 @@ defaults:
   - lr_monitor
   - multiclassROC
   - savelogits
+  - status_file
   - _self_
 
 model_checkpoint:

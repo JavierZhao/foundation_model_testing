@@ -56,7 +56,8 @@ def test_render_jobs(tmp_path, monkeypatch):
     p.write_text(json.dumps(counts))
     ov = ["experiment=t2_puppi_weighted", "data.to_classify=[HH_4b]",
           "data.train_val_test_split_per_class=[27000,9000,9000]", "data.label='t2 test'"]
-    a = lambda *extra: [*extra, "--code-ref", "abc123", "--event-counts", str(p), "--", *ov]
+    a = lambda *extra: [*extra, "--code-ref", "abc123", "--owner", "ug", "--wandb-entity", "ent",
+                        "--event-counts", str(p), "--", *ov]
     parse = lambda args: yaml.safe_load(_render(args))
 
     def _render(args):
@@ -66,14 +67,17 @@ def test_render_jobs(tmp_path, monkeypatch):
 
     vec = parse(a("vectorize", "--source", "hf", "--files-per-pod", "2"))
     s = vec["spec"]
-    assert vec["metadata"]["name"] == "c2v-vectorize-t2-test"
+    assert vec["metadata"]["name"] == "zz-c2v-ug-vectorize-t2-test"
+    assert vec["metadata"]["annotations"]["collide2v/label"] == "t2 test"
     assert s["completionMode"] == "Indexed" and s["completions"] == 3  # 5 files / 2 per pod
     c = s["template"]["spec"]["containers"][0]
     env = {e["name"]: e["value"] for e in c["env"]}
     assert env["NUM_CHUNKS"] == "3" and env["CODE_REF"] == "abc123"
     assert "k8s_task.py vectorize --source hf -- " in c["command"][2]
     last = c["command"][2].strip().splitlines()[-1]
-    assert shlex.split(last)[-len(ov):] == ov  # overrides survive shell quoting
+    words = shlex.split(last.split(" 2>&1 | tee")[0])
+    assert words[-len(ov):] == ov  # overrides survive shell quoting
+    assert "tee -a /data/logs/jobs/zz-c2v-ug-vectorize-t2-test-${JOB_COMPLETION_INDEX}.log" in last
     assert c["resources"]["limits"]["memory"] == "9830Mi"
     vols = {v["name"]: v for v in s["template"]["spec"]["volumes"]}
     assert vols["data"]["persistentVolumeClaim"]["claimName"] == "collide2v-data"
@@ -81,6 +85,16 @@ def test_render_jobs(tmp_path, monkeypatch):
     tr = parse(a("train", "--gpu-product", "NVIDIA-A100-SXM4-80GB"))
     c = tr["spec"]["template"]["spec"]["containers"][0]
     assert c["resources"]["limits"]["nvidia.com/gpu"] == 1 and "src/train.py" in c["command"][2]
+    assert "logger=wandb" in c["command"][2]
+    env = {e["name"]: e for e in c["env"]}
+    assert env["WANDB_API_KEY"]["valueFrom"]["secretKeyRef"] == {"name": "zz-c2v-wandb-ug", "key": "api-key"}
+    assert "value" not in env["WANDB_API_KEY"]  # key never in the manifest
+    assert env["WANDB_ENTITY"]["value"] == "ent" and env["C2V_STATUS_FILE"]["value"].endswith(".json")
+    assert tr["metadata"]["annotations"]["collide2v/wandb-url"].startswith("https://wandb.ai/ent/collide2v/runs/")
+    a100 = parse(a("train", "--gpu-resource", "nvidia.com/a100", "--logger", "csv"))
+    c = a100["spec"]["template"]["spec"]["containers"][0]
+    assert c["resources"]["requests"]["nvidia.com/a100"] == 1 and "nvidia.com/gpu" not in c["resources"]["requests"]
+    assert "logger=csv" in c["command"][2] and "WANDB_API_KEY" not in {e["name"] for e in c["env"]}
     terms = tr["spec"]["template"]["spec"]["affinity"]["nodeAffinity"][
         "requiredDuringSchedulingIgnoredDuringExecution"]["nodeSelectorTerms"][0]["matchExpressions"]
     assert {"key": "nvidia.com/gpu.product", "operator": "In", "values": ["NVIDIA-A100-SXM4-80GB"]} in terms
@@ -123,3 +137,27 @@ def test_k8s_name_and_scale():
     assert len(k8s_jobs.k8s_name("x" * 100)) == 63
     assert k8s_jobs.scale("8Gi", 1.2) == "9830Mi" and k8s_jobs.scale("32Gi", 1.2) == "39321Mi"
     assert k8s_jobs.scale("2", 1.2) == "2.4"
+
+
+def test_status_file_callback(tmp_path, monkeypatch):
+    import torch
+    from types import SimpleNamespace
+
+    from src.callbacks.status_file import StatusFile
+
+    monkeypatch.delenv("C2V_STATUS_FILE", raising=False)
+    assert StatusFile().path is None  # no-op without the env var
+    out = tmp_path / "runs" / "job.json"
+    monkeypatch.setenv("C2V_STATUS_FILE", str(out))
+    monkeypatch.setenv("C2V_JOB_NAME", "zz-c2v-x-train-l")
+    cb = StatusFile()
+    tr = SimpleNamespace(global_rank=0, current_epoch=3, max_epochs=50, global_step=120, sanity_checking=False,
+                         loggers=[], default_root_dir="/data/logs/run",
+                         callback_metrics={"val/acc": torch.tensor(0.75), "val/loss": torch.tensor(float("nan"))})
+    cb.on_fit_start(tr, None)
+    cb.on_validation_epoch_end(tr, None)
+    rec = json.loads(out.read_text())
+    assert rec["job"] == "zz-c2v-x-train-l" and rec["epoch"] == 3 and rec["phase"] == "training"
+    assert rec["metrics"] == {"val/acc": 0.75}  # NaN dropped
+    cb.on_exception(tr, None, RuntimeError("boom"))
+    assert json.loads(out.read_text())["phase"] == "failed"
