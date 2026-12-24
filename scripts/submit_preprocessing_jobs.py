@@ -19,6 +19,7 @@ from omegaconf import DictConfig, OmegaConf
 
 from src.utils.job_args import condor_arguments, task_overrides
 
+from src.data.class_folders import class_folders
 from src.preprocessing.preprocess import PreprocessingPipeline
 
 # -----------------------------------------------------------------------------
@@ -57,7 +58,8 @@ def main(cfg: DictConfig):
     data_cfg = cfg.data
     pre_cfg = cfg.preprocess
     class_order = data_cfg.to_classify              # {"QCD": "QCD inclusive", ...}
-    process_to_folder = data_cfg.process_to_folder     # {"QCD inclusive": "QCD_HT50toInf", ...}
+    # {"QCD inclusive": "QCD_HT50toInf", ...}; a class made of several folders maps to its own name
+    process_to_folder, _ = class_folders(data_cfg.process_to_folder, class_order)
 
     LOG_DIR.mkdir(parents=True, exist_ok=True)
 

@@ -9,6 +9,7 @@ from torch.utils.data import (
     random_split,
 )
 
+from src.data.class_folders import class_folders
 from src.data.datasets import LocalVectorDataset, ShuffleBuffer
 from src.data.feature_slicing import slice_feature_map
 from src.data.utils import (
@@ -75,7 +76,8 @@ class COLLIDE2VDataModule(LightningDataModule):
         datasets_config: Optional[Dict[str, Any]] = None,
         preprocess: Optional[Dict[str, Any]] = None,
         to_classify: Optional[List[str]] = None,
-        process_to_folder: Optional[Dict[str, str]] = None,
+        process_to_folder: Optional[Dict[str, Any]] = None,
+        bin_weights: Optional[Dict[str, Any]] = None,
         max_tokens: Optional[Dict[str, int]] = None,
         shuffle_buffer_size: int = 100_000,
         interleave_files: int = 1,
@@ -109,7 +111,11 @@ class COLLIDE2VDataModule(LightningDataModule):
         self.vlen = compute_vlen(self.datasets_config)
 
         self.classnames = to_classify or []
-        self.folder = {c: self.process_to_folder[c] for c in self.classnames}
+        # class -> folder of its vectorized / preprocessed files. A class listed with several
+        # dataset folders (v2.0 HT / mass bins) is merged into one folder named after the class;
+        # self.sources holds its dataset folders and bin_weights how to mix them.
+        self.folder, self.sources = class_folders(self.process_to_folder, self.classnames)
+        self.bin_weights = dict(bin_weights) if bin_weights else None
         self.labels = {c: i for i, c in enumerate(self.classnames)}
 
         self.data_train: Optional[Dataset] = None
@@ -148,6 +154,8 @@ class COLLIDE2VDataModule(LightningDataModule):
             eos_vec_dir=self.paths["eos_vec_dir"],
             split_counts=self.train_val_test_split_per_class,
             read_batch_size=512,
+            sources=self.sources,
+            bin_weights=self.bin_weights,
         )
 
         if self.preprocess_cfg.get("enabled", True):
@@ -206,6 +214,7 @@ class COLLIDE2VDataModule(LightningDataModule):
             self.train_val_test_split_per_class,
             self.classnames,
             self.folder,
+            merged_folders=set(self.sources),
         ):
             print(f"🟡 Preprocessed data found — using from {self.paths['eos_preproc_dir']}")
             self._setup_feature_map()

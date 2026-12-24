@@ -73,3 +73,30 @@ and HF rate limits.
 Stage `production_final` shards to `/data/raw` with `xrdcp` (plan §11), keep the default
 `FILE_EVENT_COUNTS` (the repo's `file_event_counts.json` lists EOS shards), and submit with
 `--source none --event-counts src/utils/nEvents_scan/file_event_counts.json`.
+
+### v2.0 files
+
+The repo's `file_event_counts.json` is the v1.0 layout. For v2.0, make a new list first:
+
+```bash
+python src/utils/nEvents_scan/scan_parquet_nevent.py --dataset-version collide2v_v2.0 --all-folders \
+    --output src/utils/nEvents_scan/file_event_counts_v2.0.json
+```
+
+It keeps only files tagged `collide2v_v2.0` and prints the tags it saw per folder. Use that file as
+`FILE_EVENT_COUNTS` / `--event-counts`; later stages then read v2.0 files only. Where the tag sits in a
+file was not known when this was written (no EOS access yet): if every file comes out untagged, fix
+`dataset_version()` in that script.
+
+v2.0 produces QCD in HT bins and Drell-Yan in mass bins, one folder per bin. Map such a class to a list
+of folders and choose how the bins are mixed (see `configs/data/collide2v_basic.yaml`):
+
+```yaml
+data:
+  process_to_folder:
+    QCD_inclusive: [QCD_HT100to250, QCD_HT250to500]   # use the real folder names
+  bin_weights:
+    QCD_inclusive: equal          # or {folder: weight}; leave the class out to pool the files
+```
+
+The class is vectorized into one folder named after the class (`src/data/class_folders.py`).

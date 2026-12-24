@@ -8,6 +8,7 @@ from omegaconf import DictConfig
 
 rootutils.setup_root(__file__, indicator=".project-root", pythonpath=True)
 
+from src.data.class_folders import class_folders
 from src.data.utils import vectorize_to_local, get_all_cols
 from src.utils.job_args import split_job_argv, check_manifest_folders
 
@@ -32,7 +33,8 @@ def main(cfg: DictConfig):
 
     data_cfg = cfg.data
     to_classify = data_cfg.to_classify
-    folder_map = data_cfg.process_to_folder
+    # class -> output folder (a class made of several dataset folders is written to one folder)
+    folder_map, _ = class_folders(data_cfg.process_to_folder, to_classify)
     print(f"🟢 Composed data.label={data_cfg.label}, eos_vec_dir={data_cfg.paths.eos_vec_dir}", flush=True)
     check_manifest_folders(split_manifest, [folder_map[c] for c in to_classify], data_cfg.label)
 

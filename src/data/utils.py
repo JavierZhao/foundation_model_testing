@@ -13,6 +13,7 @@ import pyarrow.parquet as pq
 import torch
 from omegaconf import OmegaConf
 
+from .class_folders import bin_shares, merged_items, parse_entry
 from .datasets import LocalVectorDataset
 
 # ============================================================
@@ -240,21 +241,71 @@ def load_global_filelist(path: str | None = None) -> dict:
     print(f"🟢 Loaded global file list ({sum(len(v) for v in data.values())} files) from {base_path}")
     return data
 
-def make_split_manifest(global_filelist, split_counts, include_folders, seed=42):
+def _split_one_bin(rng, items, targets, split_names, label):
+    """One folder of a merged class with ``bin_weights``: whole files in random order until each
+    split has exactly its share; the last file of a split is capped (``"path:rows"``), and the rest
+    of that file is not used."""
+    rng.shuffle(items)
+    buckets = {s: [] for s in split_names}
+    it = iter(items)
+    for s, target in zip(split_names, targets):
+        acc = 0
+        while acc < target:
+            nxt = next(it, None)
+            if nxt is None:
+                print(f"⚠️ {label}: only {acc} of {target} events for split {s} (out of files)")
+                break
+            path, n = nxt
+            take = min(n, target - acc)
+            if take <= 0:
+                continue
+            buckets[s].append(path if take == n else f"{path}:{take}")
+            acc += take
+    return buckets
+
+
+def make_split_manifest(global_filelist, split_counts, include_folders, seed=42, sources=None, bin_weights=None):
     """
     Absolute target rows per class: greedily assign whole files until
     each split reaches its target in `split_counts` (within one file).
     Extra files are ignored once test target is met.
+
+    ``sources`` ({folder: [dataset folders]}, from ``class_folders``) marks merged classes; their
+    entries are "dataset folder/file" (see src/data/class_folders.py). By default the files of all
+    their folders are pooled and drawn at random, so the mix follows the number of events produced
+    per folder (with a small split, only a few folders are drawn). ``bin_weights``
+    ({folder: "equal" | {dataset folder: weight}}) fixes the mix instead: every split gets exactly
+    its share of events from each dataset folder, using row caps on the last file.
     """
     import numpy as np
 
     rng = np.random.default_rng(seed)
     split_names = ["train", "val", "test"]
     targets_abs = np.array(split_counts, dtype=int)  # e.g., [50000, 20000, 20000]
+    sources = sources or {}
+    bin_weights = bin_weights or {}
+    unknown = sorted(set(bin_weights) - set(sources))
+    if unknown:
+        raise ValueError(f"bin_weights given for {unknown}, which are not classes made of several folders")
 
     manifest = {}
     for folder in include_folders:
-        items = [(fn, int(n)) for fn, n in global_filelist.get(folder, {}).items()]
+        if folder in sources and bin_weights.get(folder) is not None:
+            srcs = sources[folder]
+            merged_items(global_filelist, srcs)  # checks file names are unique across the folders
+            shares = [bin_shares(bin_weights[folder], srcs, int(t)) for t in targets_abs]
+            buckets = {s: [] for s in split_names}
+            for src in srcs:
+                part = _split_one_bin(rng, merged_items(global_filelist, [src]), [sh[src] for sh in shares],
+                                      split_names, f"{folder}/{src}")
+                for s in split_names:
+                    buckets[s] += part[s]
+            manifest[folder] = buckets
+            continue
+        if folder in sources:
+            items = merged_items(global_filelist, sources[folder])
+        else:
+            items = [(fn, int(n)) for fn, n in global_filelist.get(folder, {}).items()]
         if not items:
             manifest[folder] = {s: [] for s in split_names}
             continue
@@ -306,8 +357,14 @@ def vectorize_to_local(
     read_batch_size: int = 512,
     split_manifest: dict | None = None,
     parallel_processing: bool = False,
+    sources: dict | None = None,
+    bin_weights: dict | None = None,
 ):
     """Vectorize Parquet shards using a deterministic split manifest.
+
+    ``folder_map`` is class -> output folder and ``sources`` / ``bin_weights`` describe classes
+    made of several dataset folders (see src/data/class_folders.py); both only matter when the
+    manifest is built here.
 
     If `split_manifest_path` is given, it defines which files belong
     to train/val/test. Otherwise, the manifest is created or reused
@@ -345,6 +402,8 @@ def vectorize_to_local(
                 split_counts=split_counts,
                 include_folders=include_folders,
                 seed=42,
+                sources=sources,
+                bin_weights=bin_weights,
             )
             with open(manifest_path, "w") as f:
                 json.dump(split_manifest, f, indent=2)
@@ -369,9 +428,10 @@ def vectorize_to_local(
 
             print(f"🟡 Processing {cname}/{split_name} ({len(file_list)} files)")
 
-            for fname in file_list:
-                folder = os.path.join(base_dir, class_folder)
-                path = os.path.join(folder, fname)
+            for entry in file_list:
+                # merged classes: "dataset folder/file[:row cap]"; otherwise a file of class_folder
+                rel, fname, max_rows = parse_entry(entry)
+                path = os.path.join(base_dir, rel) if rel else os.path.join(base_dir, class_folder, fname)
                 base = os.path.splitext(fname)[0]
 
                 if parallel_processing:
@@ -393,6 +453,7 @@ def vectorize_to_local(
 
                 print(f"→ Processing {path}")
                 all_feats, all_labels = [], []
+                n_read = 0
 
                 try:
                     with pq.ParquetFile(path) as pqf:
@@ -403,6 +464,9 @@ def vectorize_to_local(
                             n = feats.shape[0]
                             all_feats.append(feats)
                             all_labels.append(np.full((n,), label_id, dtype=np.int64))
+                            n_read += n
+                            if max_rows is not None and n_read >= max_rows:
+                                break
                 except Exception as e:
                     print(f"❌ Error reading {path}: {e}")
                     continue
@@ -410,8 +474,8 @@ def vectorize_to_local(
                 if not all_feats:
                     continue
 
-                feats_cat = np.concatenate(all_feats, axis=0)
-                labels_cat = np.concatenate(all_labels, axis=0)
+                feats_cat = np.concatenate(all_feats, axis=0)[:max_rows]
+                labels_cat = np.concatenate(all_labels, axis=0)[:max_rows]
 
                 local_x = os.path.join(tmp_split_dir, f"{base}_x.npy")
                 local_y = os.path.join(tmp_split_dir, f"{base}_y.npy")
@@ -455,6 +519,7 @@ def has_enough_events(
     classnames,
     folder_map,
     event_count_json_path=None,
+    merged_folders=(),
 ) -> bool:
     """
     Returns True only if all splits/classes meet required total events
@@ -466,6 +531,10 @@ def has_enough_events(
         folder_map: mapping class_name -> folder name used in vectorized dir
         event_count_json_path: path to JSON with event counts per parquet file
             (default: same lookup as load_global_filelist, see event_counts_path)
+        merged_folders: output folders of classes made of several dataset folders
+            (``sources`` from class_folders). Their files may be row-capped and are not listed
+            under that folder in the event count file, so their events are counted from the
+            ``_y.npy`` files instead.
     """
     event_count_json_path = str(event_counts_path(event_count_json_path))
 
@@ -498,6 +567,12 @@ def has_enough_events(
 
             # sum events using event_db
             total_events = 0
+            if folder in merged_folders:
+                total_events = sum(
+                    len(np.load(os.path.join(split_dir, f.replace("_x.npy", "_y.npy")), mmap_mode="r"))
+                    for f in files
+                )
+                files = []
             for npy_name in files:
                 # convert e.g.
                 #   QCD_HT50toInf-NEVENT10000-RS26000001_x.npy

@@ -35,7 +35,8 @@ from typing import Dict, List, Sequence, Tuple
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
-Entry = Tuple[str, str, str]  # (folder, split, file name)
+Entry = Tuple[str, str, str]  # (folder, split, file name); vectorize entries of a class made of
+# several dataset folders are "dataset folder/file[:row cap]" (src/data/class_folders.py)
 SPLITS = ("train", "val", "test")
 
 
@@ -73,18 +74,23 @@ def run_job(script: str, manifest: dict, overrides: Sequence[str]) -> None:
 
 
 def missing_outputs(out_root: Path, entries: Sequence[Entry], suffix_from: str) -> List[Path]:
-    paths = [out_root / split / folder / fname.replace(suffix_from, "_x.npy") for folder, split, fname in entries]
+    from src.data.class_folders import parse_entry
+
+    paths = [out_root / split / folder / parse_entry(fname)[1].replace(suffix_from, "_x.npy")
+             for folder, split, fname in entries]
     return [p for p in paths if not p.exists()]
 
 
 def vectorize_entries(cfg) -> Tuple[List[Entry], dict]:
     """All (folder, split, parquet) of the deterministic split manifest, sorted, and the manifest."""
+    from src.data.class_folders import class_folders
     from src.data.utils import load_global_filelist, make_split_manifest
 
     data = cfg.data
-    folders = [data.process_to_folder[c] for c in data.to_classify]
+    folder_map, sources = class_folders(data.process_to_folder, data.to_classify)
+    folders = [folder_map[c] for c in data.to_classify]
     manifest = make_split_manifest(load_global_filelist(), list(data.train_val_test_split_per_class),
-                                   folders, seed=42)
+                                   folders, seed=42, sources=sources, bin_weights=data.get("bin_weights"))
     missing = [f for f in folders if not any(manifest.get(f, {}).values())]
     if missing:
         raise RuntimeError(f"No files for {missing} in the event-count list (FILE_EVENT_COUNTS?)")
@@ -93,10 +99,13 @@ def vectorize_entries(cfg) -> Tuple[List[Entry], dict]:
 
 
 def preprocess_entries(cfg) -> List[Entry]:
+    from src.data.class_folders import class_folders
+
     vec = Path(cfg.data.paths.eos_vec_dir)
+    folder_map, _ = class_folders(cfg.data.process_to_folder, cfg.data.to_classify)
     out = []
     for c in cfg.data.to_classify:
-        folder = cfg.data.process_to_folder[c]
+        folder = folder_map[c]
         for split in SPLITS:
             out += [(folder, split, p.name) for p in (vec / split / folder).glob("*_x.npy")]
     return sorted(out)
@@ -116,11 +125,14 @@ def stage_vectorize(cfg, overrides, index, num_chunks, source) -> None:
     if not todo:
         return
     if source == "hf":
+        from src.data.class_folders import entry_source
         from src.data.hf_source import list_folder, stage_manifest
 
-        sizes = {f: list_folder(f) for f in {e[0] for e in todo}}
+        # download from the dataset folder each entry is read from (not the class's output folder)
+        raw = [(*entry_source(folder, fname), split) for folder, split, fname in todo]
+        sizes = {f: list_folder(f) for f in {src for src, _, _ in raw}}
         t0 = time.time()
-        stage_manifest(to_manifest(todo), cfg.data.paths.dataset_dir, sizes)
+        stage_manifest(to_manifest([(src, split, fn) for src, fn, split in raw]), cfg.data.paths.dataset_dir, sizes)
         print(f"🟢 staged {len(todo)} shards from HF in {time.time() - t0:.0f} s", flush=True)
     run_job("src/data/vectorize_job.py", to_manifest(todo), overrides)
     bad = missing_outputs(vec_dir, todo, ".parquet")
@@ -136,13 +148,15 @@ def stage_preprocess(cfg, overrides, index, num_chunks, wait_s: int = 6 * 3600) 
     stats, done = pre_dir / "norm_stats.json", pre_dir / "norm_stats.done"
     if index == 0 and not done.exists():
         if not stats.exists():
+            from src.data.class_folders import class_folders
             from src.preprocessing.preprocess import PreprocessingPipeline
 
             pre = OmegaConf.to_container(cfg.preprocess, resolve=True)
             pre.update(mode="fit_only", enabled=True)
             paths = {k: cfg.data.paths[k] for k in ("eos_vec_dir", "tmp_preproc_dir", "eos_preproc_dir")}
             PreprocessingPipeline(paths=paths, preprocess_cfg=OmegaConf.create(pre),
-                                  process_to_folder=cfg.data.process_to_folder,
+                                  process_to_folder=class_folders(cfg.data.process_to_folder,
+                                                                  cfg.data.to_classify)[0],
                                   class_order=list(cfg.data.to_classify), device="cpu").run()
         if not stats.exists():
             raise SystemExit(f"❌ fit_only did not write {stats}")

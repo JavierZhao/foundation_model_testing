@@ -20,6 +20,7 @@ from omegaconf import DictConfig
 
 from src.utils.job_args import condor_arguments, task_overrides
 
+from src.data.class_folders import class_folders, parse_entry
 from src.data.utils import load_global_filelist, make_split_manifest
 
 # -----------------------------------------------------------------------------
@@ -62,7 +63,8 @@ def main(cfg: DictConfig):
     DATASET_DIR = Path(paths_cfg.dataset_dir)
 
     split_counts = data_cfg.train_val_test_split_per_class
-    include_folders = [data_cfg.process_to_folder[c] for c in data_cfg.to_classify]
+    folder_map, sources = class_folders(data_cfg.process_to_folder, data_cfg.to_classify)
+    include_folders = [folder_map[c] for c in data_cfg.to_classify]
 
     LOG_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -77,6 +79,8 @@ def main(cfg: DictConfig):
         split_counts=split_counts,
         include_folders=include_folders,
         seed=42,
+        sources=sources,
+        bin_weights=data_cfg.get("bin_weights"),
     )
 
     manifest_path = EOS_VEC_DIR / "split_manifest_global.json"
@@ -92,7 +96,7 @@ def main(cfg: DictConfig):
     for folder, splits in manifest.items():
         for split_name, files in splits.items():
             for fname in files:
-                target_path = EOS_VEC_DIR / split_name / folder / fname.replace(".parquet", "_x.npy")
+                target_path = EOS_VEC_DIR / split_name / folder / parse_entry(fname)[1].replace(".parquet", "_x.npy")
                 if not target_path.exists():
                     entries.append((folder, split_name, fname))
 

@@ -8,6 +8,7 @@ from omegaconf import DictConfig
 
 rootutils.setup_root(__file__, indicator=".project-root", pythonpath=True)
 
+from src.data.class_folders import class_folders
 from src.preprocessing.preprocess import PreprocessingPipeline
 from src.utils.job_args import split_job_argv, check_manifest_folders
 
@@ -44,7 +45,8 @@ def main(cfg: DictConfig):
 
     # Build class -> folder mapping
     to_classify = data_cfg.to_classify               # {"QCD": "QCD inclusive", ...}
-    process_to_folder = data_cfg.process_to_folder      # {"QCD inclusive": "QCD_HT50toInf", ...}
+    # {"QCD inclusive": "QCD_HT50toInf", ...}; a class made of several folders maps to its own name
+    process_to_folder, _ = class_folders(data_cfg.process_to_folder, to_classify)
     print(f"🟢 Composed data.label={data_cfg.label}, eos_preproc_dir={data_cfg.paths.eos_preproc_dir}", flush=True)
     check_manifest_folders(subset_manifest, [process_to_folder[c] for c in to_classify], data_cfg.label)
 
