@@ -278,3 +278,64 @@ def test_scan_filters_by_dataset_version(tmp_path):
     out_one = tmp_path / "one.json"
     scan.scan_dataset(str(base), p2f, str(out_one), n_workers=1, version="collide2v_v1.0", folders=["Q2"])
     assert json.loads(out_one.read_text()) == {"Q2": {"q2.parquet": 3}}
+
+
+# ----------------------------------------------------------------------------- the pod stages
+
+JET_COLS = ["FullReco_JetPuppiAK4_PT", "FullReco_JetPuppiAK4_Eta", "FullReco_JetPuppiAK4_Phi", "FullReco_JetPuppiAK4_Mass"]
+
+
+def _write_jets(path, n, seed, pt_scale):
+    rng = np.random.default_rng(seed)
+    cols = {c: ak.Array([list(map(float, rng.exponential(pt_scale, 3) + 20)) if c.endswith("_PT")
+                         else list(map(float, rng.normal(0, 1, 3))) for _ in range(n)]) for c in JET_COLS}
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    pq.write_table(pa.table({k: ak.to_arrow(v, extensionarray=False) for k, v in cols.items()}), path)
+
+
+def test_pod_stages_end_to_end_with_a_merged_class(tmp_path, monkeypatch):
+    """scripts/k8s_task.py vectorize + preprocess (the real job scripts, as the pods run them) and
+    the datamodule, for one plain class and one class made of two folders with equal weights."""
+    raw, counts = tmp_path / "raw", {}
+    for k, (folder, n_files, n, scale) in enumerate([("HH_4b", 4, 40, 50), ("QCD_HT100to250", 5, 30, 20),
+                                                     ("QCD_HT250to500", 5, 30, 200)]):
+        counts[folder] = {}
+        for i in range(n_files):
+            name = f"{folder}-NEVENT{n}-RS{i}.parquet"
+            _write_jets(str(raw / folder / name), n, seed=100 * k + i, pt_scale=scale)
+            counts[folder][name] = n
+    cpath = tmp_path / "counts.json"
+    cpath.write_text(json.dumps(counts))
+    monkeypatch.setenv("FILE_EVENT_COUNTS", str(cpath))
+    monkeypatch.setenv("TMPDIR", str(tmp_path / "scratch"))
+    (tmp_path / "scratch").mkdir()
+    targets = [70, 26, 26]
+    ov = ["experiment=t2_puppi_weighted", "data.label=mf_test",
+          f"paths.dataset_dir={raw}", f"paths.eos_data_dir={tmp_path / 'processed'}", f"paths.tmp_data_dir={tmp_path / 'tmp'}",
+          "data.to_classify=[HH_4b, QCD_inclusive]",
+          "data.process_to_folder.QCD_inclusive=[QCD_HT100to250, QCD_HT250to500]",
+          "data.bin_weights={QCD_inclusive: equal}",
+          f"data.train_val_test_split_per_class={targets}",
+          "~data.datasets_config.particles", "~data.datasets_config.electrons", "~data.datasets_config.muons",
+          "~data.datasets_config.photons", "~data.datasets_config.puppi_met",
+          f"data.datasets_config.jets.cols=[{', '.join(JET_COLS)}]", "data.datasets_config.jets.topk=3",
+          "~preprocess.section_transforms"]
+    k8s_task.main(["vectorize", "--index", "0", "--num-chunks", "1", "--", *ov])
+    k8s_task.main(["preprocess", "--index", "0", "--num-chunks", "1", "--", *ov])
+
+    pre = tmp_path / "processed" / "mf_test" / "preprocessed"
+    assert sorted(os.listdir(pre / "train")) == ["HH_4b", "QCD_inclusive"]
+    for split, target in zip(SPLITS, targets):
+        per_bin = {}
+        for f in (pre / split / "QCD_inclusive").glob("*_y.npy"):
+            y = np.load(f)
+            assert (y == 1).all()
+            per_bin[f.name.split("-")[0]] = per_bin.get(f.name.split("-")[0], 0) + len(y)
+        assert per_bin == {"QCD_HT100to250": target // 2, "QCD_HT250to500": target // 2}
+
+    from hydra.utils import instantiate
+    dm = instantiate(k8s_task.compose(ov).data)
+    dm.setup("fit")
+    for stream, target in [(dm.trainstream, targets[0]), (dm.valstream, targets[1]), (dm.teststream, targets[2])]:
+        labels = np.array([int(y) for _, y in stream])
+        assert (labels == 0).sum() == target and (labels == 1).sum() == target
