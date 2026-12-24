@@ -110,6 +110,7 @@ class COLLIDE2VTinyMLPLitModule(LightningModule):
 
         :return: A tuple containing (in order):
             - A tensor of losses.
+            - A tensor of logits.
             - A tensor of probabilities.
             - A tensor of predictions.
             - A tensor of target labels.
@@ -121,7 +122,7 @@ class COLLIDE2VTinyMLPLitModule(LightningModule):
         probs = F.softmax(logits, dim=-1)
         preds = probs.argmax(dim=-1)
 
-        return loss, probs, preds, y
+        return loss, logits, probs, preds, y
 
     def training_step(
         self, batch: Tuple[torch.Tensor, torch.Tensor], batch_idx: int
@@ -133,7 +134,7 @@ class COLLIDE2VTinyMLPLitModule(LightningModule):
         :param batch_idx: The index of the current batch.
         :return: A tensor of losses between model predictions and targets.
         """
-        loss, probs, preds, targets = self.model_step(batch)
+        loss, logits, probs, preds, targets = self.model_step(batch)
 
         # update and log metrics
         self.train_loss(loss)
@@ -155,7 +156,7 @@ class COLLIDE2VTinyMLPLitModule(LightningModule):
             labels.
         :param batch_idx: The index of the current batch.
         """
-        loss, probs, preds, targets = self.model_step(batch)
+        loss, logits, probs, preds, targets = self.model_step(batch)
 
         # update and log metrics
         self.val_loss(loss)
@@ -164,6 +165,9 @@ class COLLIDE2VTinyMLPLitModule(LightningModule):
         self.log("val/loss", self.val_loss, on_step=False, on_epoch=True, prog_bar=True)
         self.log("val/acc", self.val_acc, on_step=False, on_epoch=True, prog_bar=True)
         self.log("val/auroc", self.val_auroc, on_step=False, on_epoch=True, prog_bar=True)
+
+        # read by the callbacks (multiclassROC), as in the transformer module
+        return {"probs": probs}
 
     def on_validation_epoch_end(self) -> None:
         "Lightning hook that is called when a validation epoch ends."
@@ -192,13 +196,16 @@ class COLLIDE2VTinyMLPLitModule(LightningModule):
             labels.
         :param batch_idx: The index of the current batch.
         """
-        loss, probs, preds, targets = self.model_step(batch)
+        loss, logits, probs, preds, targets = self.model_step(batch)
 
         # update and log metrics
         self.test_loss(loss)
         self.test_acc(preds, targets)
         self.log("test/loss", self.test_loss, on_step=False, on_epoch=True, prog_bar=True)
         self.log("test/acc", self.test_acc, on_step=False, on_epoch=True, prog_bar=True)
+
+        # read by the callbacks (multiclassROC, savelogits), as in the transformer module
+        return {"probs": probs, "logits": logits}
 
     def on_test_epoch_end(self) -> None:
         """Lightning hook that is called when a test epoch ends."""
