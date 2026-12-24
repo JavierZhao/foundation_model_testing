@@ -68,6 +68,10 @@ Your wandb key for cluster jobs lives in a Kubernetes secret named `zz-c2v-wandb
 
 ## 5. Known pitfalls
 
+- Robust scaling used to divide a nearly constant feature by 1e-6 (particle mass is mostly the pion mass,
+  PuppiW mostly 1), which gave inputs around 1e5. Fixed: such features are now scaled by their standard
+  deviation. Labels preprocessed before the fix (`hf_pilot_t2w_k512_v2`) still have it. Before training on a
+  new label, check that no input column is far from order 1.
 - HF `collide-1m` differs from EOS `production_final`: missing high-level columns, int8 PIDs, and **no PuppiW
   in any minbias or upsilon shard (both FullReco and L1T)**. A feature that exists for some classes and not
   others leaks the label. See the header of `configs/experiment/hf_pilot_t2_weighted.yaml`.

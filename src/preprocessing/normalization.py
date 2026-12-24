@@ -92,7 +92,18 @@ class RobustScaler(NormalizerBase):
             self.median = valid.median(dim=0).values
             q75 = torch.quantile(valid, 0.75, dim=0)
             q25 = torch.quantile(valid, 0.25, dim=0)
-            self.iqr = (q75 - q25).clamp_min(self.epsilon)
+            iqr = q75 - q25
+            if iqr > self.epsilon:
+                self.iqr = iqr
+            else:
+                # A feature that is nearly always one value has no interquartile range (PUPPI
+                # candidates: mass is mostly the pion mass, PuppiW mostly 1). Dividing by epsilon
+                # instead turned such columns into values around 1e5, so fall back to the standard
+                # deviation, and to 1 for a constant feature.
+                std = valid.float().std() if valid.numel() > 1 else torch.tensor(0.0, device=x.device)
+                self.iqr = std if std > self.epsilon else torch.tensor(1.0, device=x.device)
+                print(f"⚠️ RobustScaler: interquartile range is {float(iqr):.3g} (nearly constant feature); "
+                      f"scaling by {float(self.iqr):.4g} (standard deviation, or 1 if constant) instead")
         else:
             self.median = torch.tensor(0.0, device=x.device)
             self.iqr = torch.tensor(1.0, device=x.device)

@@ -14,6 +14,8 @@
 #  - every minbias and upsilon_to_leptons shard on HF lacks FullReco_PUPPIPart_PuppiW (checked
 #    from all shard footers), so the PuppiW selection is impossible for them and zero-filling would
 #    leak the label: both are left out. 15 classes.
+#  - the numeric PID (values up to +-127) is standardized, so it is on the scale of the other
+#    inputs (label v3; in v2 it was left as is).
 # Not comparable to EOS results; this is a pipeline and infrastructure pilot.
 
 defaults:
@@ -23,7 +25,10 @@ defaults:
 tags: ["collide2v", "T2", "particles", "weighted", "hf_pilot"]
 
 data:
-  label: "hf_pilot_t2w_k512_v2"   # v2: 15 classes (v1 had 17; changes the split manifest)
+  # v2: 15 classes (v1 had 17; changes the split manifest).
+  # v3: same files; preprocessing redone after the RobustScaler fix (in v2 particle mass and
+  #     PuppiW were divided by 1e-6 and came out around 1e5), and PID standardized.
+  label: "hf_pilot_t2w_k512_v3"
   # ~526 tokens/event, full attention, d_model 512, 6 layers, bf16: measured 3.5 GiB peak at
   # batch 64 (RTX 3080); 128 ran out of memory on an 11 GB NRP GPU. 64 x 32 accumulation keeps
   # the effective batch at 2048 and fits any NRP GPU.
@@ -77,6 +82,8 @@ preprocess:
     particles:
       pid: identity
       charge: index
+  feature_normalizations:
+    pid: standard
 
 trainer:
   accumulate_grad_batches: 32

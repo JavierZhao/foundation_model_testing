@@ -198,6 +198,44 @@ def test_robust_fit_above_quantile_limit():
     assert abs(float(r.median)) < 0.01 and abs(float(r.iqr) - 1.349) < 0.01
 
 
+def test_robust_scaler_unchanged_for_a_normal_feature():
+    """Features with a real interquartile range must be scaled exactly as before the fallback."""
+    torch.manual_seed(0)
+    x = torch.randn(20_000) * 3 + 1
+    x[::7] = 0.0   # padding
+    r = RobustScaler()
+    r.fit(x)
+    valid = x[x != 0]
+    iqr = (torch.quantile(valid, 0.75, dim=0) - torch.quantile(valid, 0.25, dim=0)).clamp_min(1e-6)
+    assert torch.equal(r.iqr, iqr) and torch.equal(r.median, valid.median(dim=0).values)
+    expected = torch.zeros_like(x)
+    expected[x != 0] = (valid - valid.median(dim=0).values) / iqr
+    assert torch.equal(r.transform(x), expected)
+
+
+def test_robust_scaler_nearly_constant_feature(capsys):
+    """PUPPI mass / PuppiW: most values are identical, so the interquartile range is 0. The scale
+    must then be the standard deviation, not epsilon (which gave values around 1e5)."""
+    torch.manual_seed(0)
+    x = torch.full((10_000,), 0.1306)
+    x[:1500] = torch.rand(1500) * 0.6 + 0.01   # the other particle masses
+    x[-500:] = 0.0                              # padding
+    r = RobustScaler()
+    r.fit(x)
+    valid = x[x != 0]
+    assert torch.equal(r.iqr, valid.std()) and float(r.iqr) > 0.01
+    assert "nearly constant" in capsys.readouterr().out
+    out = r.transform(x)
+    assert float(out.abs().max()) < 20 and (out[-500:] == 0).all()
+    r2 = RobustScaler()   # the scale survives the norm_stats.json round trip
+    r2.load_state_dict({k: float(v) for k, v in r.state_dict().items()})
+    assert torch.allclose(r2.transform(x), out)
+
+    const = RobustScaler()
+    const.fit(torch.full((100,), 2.5))
+    assert float(const.iqr) == 1.0 and (const.transform(torch.full((5,), 2.5)) == 0).all()
+
+
 # ----------------------------------------------------------------- slicing and mask
 
 def _expanded_fm(k=6):
