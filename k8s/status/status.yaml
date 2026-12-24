@@ -1,7 +1,10 @@
 # Job status page: https://collide2v-data.nrp-nautilus.io/status/
 # A CronJob runs scripts/status_page.py every 5 minutes with a read-only service account (get/list
-# Jobs and pods in this namespace; it only reads those labelled app=collide2v) and writes
-# /data/status/index.html on the PVC, which the file browser (k8s/expose/) serves.
+# Jobs, pods and resource quotas in this namespace) and writes /data/status/index.html on the PVC,
+# which the file browser (k8s/expose/) serves. Job rows come from app=collide2v only; pods of other
+# projects are read for one thing, their A100 requests, shown as counts per name prefix.
+# Optional: display names for those prefixes, kept out of the repo:
+#   kubectl create configmap zz-c2v-status-names --from-literal=names.json='{"ab-": "A. Bee"}'
 #
 # Deploy / update (re-run the first line whenever scripts/status_page.py changes):
 #   kubectl create configmap zz-c2v-status-script --from-file=status_page.py=scripts/status_page.py \
@@ -23,7 +26,7 @@ rules:
   resources: ["jobs"]
   verbs: ["get", "list"]
 - apiGroups: [""]
-  resources: ["pods"]
+  resources: ["pods", "resourcequotas"]
   verbs: ["get", "list"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -70,11 +73,14 @@ spec:
             volumeMounts:
             - {name: data, mountPath: /data}
             - {name: script, mountPath: /app}
+            - {name: names, mountPath: /names}
           volumes:
           - name: data
             persistentVolumeClaim: {claimName: collide2v-data}
           - name: script
             configMap: {name: zz-c2v-status-script}
+          - name: names
+            configMap: {name: zz-c2v-status-names, optional: true}
           affinity:
             nodeAffinity:
               requiredDuringSchedulingIgnoredDuringExecution:

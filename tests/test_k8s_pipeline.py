@@ -199,3 +199,31 @@ def test_status_page_summary_and_render(tmp_path):
     assert hist[0]["gone"] and hist[0]["state"] == "deleted"
     page = sp.render([j], [], None)
     assert "zz-c2v-a-train-x" in page and "Needs attention" in page and "<script" not in page
+
+
+def test_status_page_a100_quota():
+    from scripts import status_page as sp
+
+    def pod(name, phase, n, labels=None, env=None):
+        c = {"resources": {"requests": {"nvidia.com/a100": str(n)} if n else {}}, "env": env or []}
+        return {"metadata": {"name": name, "labels": labels or {}}, "spec": {"containers": [c]}, "status": {"phase": phase}}
+
+    quotas = [{"status": {"hard": {"pods": "300"}, "used": {"pods": "12"}}},
+              {"status": {"hard": {"requests.nvidia.com/a100": "26"}, "used": {"requests.nvidia.com/a100": "9"}}}]
+    pods = [pod("zz-c2v-a-train-x-abc", "Running", 1, {"app": "collide2v", "owner": "a"}),
+            pod("zz-c2v-a-train-y-abc", "Pending", 1, {"app": "collide2v", "owner": "a"}),
+            pod("xy-big-job-1", "Running", 2, env=[{"name": "TOKEN", "value": "do-not-show"}]),
+            pod("xy-other-2", "Pending", 4), pod("qq-solo", "Running", 1),
+            pod("xy-done", "Succeeded", 8), pod("cpu-only", "Running", 0)]
+    a = sp.a100_summary(quotas, pods, {"xy-": "X. Why"})
+    assert (a["hard"], a["used"]) == (26, 9)
+    assert a["groups"] == [{"who": "X. Why", "running": 2, "pending": 4},
+                           {"who": "a (COLLIDE-2V)", "running": 1, "pending": 1},
+                           {"who": "qq-*", "running": 1, "pending": 0}]
+    assert sp.a100_summary(quotas, pods)["groups"][0]["who"] == "xy-*"     # no display names given
+    assert sp.a100_summary(None, pods) is None                              # quota not readable
+    page = sp.render([], [], None, a)
+    assert "A100 quota" in page and "9 / 26" in page and "X. Why" in page and ">17<" in page
+    # only counts of other projects' pods reach the page
+    assert "xy-big-job" not in page and "do-not-show" not in page and "<script" not in page
+    assert "A100 quota" not in sp.render([], [], None)

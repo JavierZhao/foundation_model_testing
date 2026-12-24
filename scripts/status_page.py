@@ -5,7 +5,8 @@ Reads the Kubernetes Jobs and pods labelled app=collide2v, the training progress
 src/callbacks/status_file.py (/data/status/runs/<job>.json) and the processed-data folders on the
 PVC, and writes /data/status/index.html, served at https://collide2v-data.nrp-nautilus.io/status/.
 A history file (/data/status/history.json) keeps finished Jobs on the page after Kubernetes deletes
-them at their TTL.
+them at their TTL. It also shows the namespace's A100 quota and who holds A100s (counts only), from
+the namespace's ResourceQuota and the GPU requests of all its pods.
 
     # in the cluster (k8s/status/: CronJob every 5 min, read-only service account)
     python status_page.py --source incluster --data /data
@@ -13,7 +14,8 @@ them at their TTL.
     python scripts/status_page.py --source kubectl --data /nonexistent --out /tmp/status.html
 
 Standard library only. The page is public: it shows names, states, counts, reasons and metrics,
-never environment variables, overrides or secrets.
+never environment variables, overrides or secrets. Pods of other projects appear only as a number
+of A100s per name prefix (or per display name, see --names).
 """
 
 from __future__ import annotations
@@ -30,6 +32,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 SELECTOR = "app=collide2v"
+A100 = "nvidia.com/a100"
 SA_DIR = Path("/var/run/secrets/kubernetes.io/serviceaccount")
 HISTORY_DAYS = 30
 
@@ -37,23 +40,35 @@ HISTORY_DAYS = 30
 # ----------------------------------------------------------------------------- fetching
 
 def fetch(source: str, namespace: Optional[str]) -> Dict[str, list]:
+    def optional(fn, *args):
+        """Quota section inputs: an older Role cannot read them; the rest of the page must still render."""
+        try:
+            return fn(*args)
+        except Exception as ex:  # noqa: BLE001
+            print(f"⚠️ could not read {args[0]}: {ex}")
+            return None
+
     if source == "kubectl":
-        def get(kind):
-            cmd = ["kubectl", "get", kind, "-l", SELECTOR, "-o", "json"] + (["-n", namespace] if namespace else [])
+        def get(kind, selector=SELECTOR):
+            cmd = ["kubectl", "get", kind, "-o", "json"] + (["-l", selector] if selector else []) + \
+                  (["-n", namespace] if namespace else [])
             return json.loads(subprocess.check_output(cmd, timeout=60))["items"]
-        return {"jobs": get("jobs"), "pods": get("pods")}
+        return {"jobs": get("jobs"), "pods": get("pods"),
+                "quotas": optional(get, "resourcequotas", None), "all_pods": optional(get, "pods", None)}
     ns = namespace or (SA_DIR / "namespace").read_text().strip()
     host = f"https://{os.environ['KUBERNETES_SERVICE_HOST']}:{os.environ.get('KUBERNETES_SERVICE_PORT', '443')}"
     ctx = ssl.create_default_context(cafile=str(SA_DIR / "ca.crt"))
     token = (SA_DIR / "token").read_text().strip()
 
-    def get(path):
-        req = urllib.request.Request(f"{host}{path}?labelSelector={SELECTOR}",
+    def get(path, selector=SELECTOR):
+        req = urllib.request.Request(f"{host}{path}" + (f"?labelSelector={selector}" if selector else ""),
                                      headers={"Authorization": f"Bearer {token}"})
         with urllib.request.urlopen(req, context=ctx, timeout=60) as r:
             return json.load(r)["items"]
     return {"jobs": get(f"/apis/batch/v1/namespaces/{ns}/jobs"),
-            "pods": get(f"/api/v1/namespaces/{ns}/pods")}
+            "pods": get(f"/api/v1/namespaces/{ns}/pods"),
+            "quotas": optional(get, f"/api/v1/namespaces/{ns}/resourcequotas", None),
+            "all_pods": optional(get, f"/api/v1/namespaces/{ns}/pods", None)}
 
 
 # ----------------------------------------------------------------------------- summarising
@@ -125,6 +140,42 @@ def summarise_job(job: dict, pods: List[dict]) -> Dict[str, Any]:
         "end": end.isoformat() if end else None,
         "pending_since": pending_since.isoformat() if pending_since else None, "seen": _now().isoformat(),
     }
+
+
+def a100_summary(quotas: Optional[List[dict]], all_pods: Optional[List[dict]],
+                 names: Optional[Dict[str, str]] = None) -> Optional[Dict[str, Any]]:
+    """Namespace A100 quota and the A100s requested per group of pods (pending pods count against
+    the quota too). Groups: COLLIDE-2V pods by their owner label; every other pod by the longest
+    matching prefix in ``names`` ({name prefix: display name}), else by the first part of its name.
+    Only counts leave this function: no pod names, images or commands."""
+    if quotas is None or all_pods is None:
+        return None
+    hard = used = None
+    for q in quotas:
+        st = q.get("status") or {}
+        if f"requests.{A100}" in (st.get("hard") or {}):
+            hard, used = int(st["hard"][f"requests.{A100}"]), int((st.get("used") or {}).get(f"requests.{A100}", 0))
+    names = names or {}
+    groups: Dict[str, Dict[str, int]] = {}
+    for p in all_pods:
+        phase = (p.get("status") or {}).get("phase")
+        if phase not in ("Running", "Pending"):
+            continue
+        n = sum(int(((c.get("resources") or {}).get("requests") or {}).get(A100, 0) or 0)
+                for c in p["spec"].get("containers", []))
+        if not n:
+            continue
+        md = p["metadata"]
+        labels = md.get("labels") or {}
+        if labels.get("app") == "collide2v":
+            who = f"{labels.get('owner', '?')} (COLLIDE-2V)"
+        else:
+            match = max((k for k in names if md["name"].startswith(k)), key=len, default=None)
+            who = names[match] if match else md["name"].split("-")[0] + "-*"
+        g = groups.setdefault(who, {"running": 0, "pending": 0})
+        g["running" if phase == "Running" else "pending"] += n
+    rows = [{"who": w, **g} for w, g in sorted(groups.items(), key=lambda t: -(t[1]["running"] + t[1]["pending"]))]
+    return {"hard": hard, "used": used, "groups": rows}
 
 
 def data_progress(data: Path, label: str) -> Dict[str, Any]:
@@ -231,7 +282,7 @@ def _gb(b: Optional[int]) -> str:
     return "" if b is None else f"{b / 1e9:,.1f} GB"
 
 
-def render(jobs: List[dict], data_rows: List[dict], pvc: Optional[dict]) -> str:
+def render(jobs: List[dict], data_rows: List[dict], pvc: Optional[dict], a100: Optional[dict] = None) -> str:
     e = html.escape
     order = {"failed": 0, "running": 1, "pending": 2, "unknown": 3, "succeeded": 4, "deleted": 5}
     jobs = sorted(jobs, key=lambda j: j.get("created") or "", reverse=True)  # newest first ...
@@ -287,6 +338,21 @@ def render(jobs: List[dict], data_rows: List[dict], pvc: Optional[dict]) -> str:
     if pvc:
         pvc_html = (f"<div class='stat'><b>{pvc['used'] / 1e12:.2f} TB</b><span>of {pvc['size'] / 1e12:.1f} TB "
                     f"on the PVC</span></div>")
+    a100_html = ""
+    if a100:
+        tot_r, tot_p = sum(g["running"] for g in a100["groups"]), sum(g["pending"] for g in a100["groups"])
+        tiles = ""
+        if a100.get("hard") is not None:
+            tiles = (f"<div class='strip'><div class='stat'><b>{a100['used']} / {a100['hard']}</b><span>A100s requested "
+                     f"of the namespace quota</span></div><div class='stat'><b>{a100['hard'] - a100['used']}</b>"
+                     f"<span>left to request</span></div><div class='stat'><b>{tot_r}</b><span>running</span></div>"
+                     f"<div class='stat'><b>{tot_p}</b><span>waiting for a free A100</span></div></div>")
+        rows = "".join(f"<tr><td>{e(g['who'])}</td><td class='num'>{g['running']}</td><td class='num'>{g['pending']}</td>"
+                       f"<td class='num'>{g['running'] + g['pending']}</td></tr>" for g in a100["groups"])
+        a100_html = (f"<h2>A100 quota</h2>{tiles}<p class='sub' style='margin:10px 0 8px'>The quota counts waiting pods "
+                     f"as well as running ones. All projects in the namespace are included.</p>"
+                     f"<table style='max-width:620px'><tr><th>Who</th><th>Running</th><th>Waiting</th><th>Total</th></tr>"
+                     f"{rows or '<tr><td colspan=4>No A100 requests.</td></tr>'}</table>")
     now = _now().strftime("%Y-%m-%d %H:%M UTC")
     return f"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="refresh" content="120">
@@ -297,6 +363,7 @@ def render(jobs: List[dict], data_rows: List[dict], pvc: Optional[dict]) -> str:
 <div class="stat"><b>{counts['pending']}</b><span>pending</span></div>
 <div class="stat"><b>{counts['failed']}</b><span>failed</span></div>
 <div class="stat"><b>{counts['succeeded']}</b><span>finished, not yet deleted</span></div>{pvc_html}</div>
+{a100_html}
 <h2>Needs attention</h2>{''.join(f"<div class='attn'>{a}</div>" for a in attn) or "<p class='sub'>Nothing.</p>"}
 <h2>Jobs</h2><table>{head}{''.join(job_row(j) for j in recent) or '<tr><td colspan=10>No live jobs.</td></tr>'}</table>
 <details><summary>{len(old)} earlier jobs (deleted from the cluster, last known state)</summary>
@@ -313,10 +380,14 @@ def main(argv=None):
     ap.add_argument("--namespace", default=None)
     ap.add_argument("--data", default="/data")
     ap.add_argument("--out", default=None, help="default: <data>/status/index.html")
+    ap.add_argument("--names", default="/names/names.json",
+                    help="optional JSON {pod name prefix: display name} for the A100 table (kept out of the repo)")
     a = ap.parse_args(argv)
     data = Path(a.data)
     raw = fetch(a.source, a.namespace)
     jobs = [summarise_job(j, raw["pods"]) for j in raw["jobs"]]
+    names = json.loads(Path(a.names).read_text()) if a.names and Path(a.names).is_file() else {}
+    a100 = a100_summary(raw.get("quotas"), raw.get("all_pods"), names)
     if (data / "status").parent.exists() and data.exists():
         jobs = update_history(data / "status" / "history.json", jobs)
     for j in jobs:
@@ -332,12 +403,12 @@ def main(argv=None):
         summ = data / "status" / "summary.json"
         summ.parent.mkdir(parents=True, exist_ok=True)
         tmp = summ.with_name(f".{summ.name}.tmp")
-        tmp.write_text(json.dumps({"updated": _now().isoformat(), "data": data_rows, "pvc": pvc}, indent=1))
+        tmp.write_text(json.dumps({"updated": _now().isoformat(), "data": data_rows, "pvc": pvc, "a100": a100}, indent=1))
         os.replace(tmp, summ)
     out = Path(a.out) if a.out else data / "status" / "index.html"
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = out.with_name(f".{out.name}.tmp")
-    tmp.write_text(render(jobs, data_rows, pvc))
+    tmp.write_text(render(jobs, data_rows, pvc, a100))
     os.replace(tmp, out)
     print(f"wrote {out}: {len(jobs)} jobs, {len(data_rows)} data labels")
 
