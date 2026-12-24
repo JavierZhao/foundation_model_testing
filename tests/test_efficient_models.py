@@ -276,3 +276,46 @@ def test_every_model_composes_with_the_particle_experiment(model):
     module = instantiate(cfg.model)
     assert module.hparams.use_padding_mask is True
     GlobalHydra.instance().clear()
+
+
+def test_best_checkpoint_of_a_backbone_model_can_be_tested(tmp_path):
+    """After fit, train.py tests from the best checkpoint. A checkpoint of the backbone-partial models holds
+    the backbone class, which the default weights-only loader refuses (this failed a 50-epoch run at its
+    test step), so train.py and eval.py must load with weights_only=False."""
+    import functools
+    import inspect
+
+    import lightning as L
+    from lightning.pytorch.callbacks import ModelCheckpoint
+    from torch.utils.data import DataLoader, TensorDataset
+
+    from src import eval as eval_script
+    from src import train as train_script
+    from src.models.collide2v_efficient import COLLIDE2VEfficientLitModule
+
+    class DM(L.LightningDataModule):
+        def __init__(self):
+            super().__init__()
+            self.num_classes, self.paths, self.feature_map = 3, {"eos_preproc_dir": str(tmp_path)}, _fm(4)
+            x = torch.cat([_event_batch(4) for _ in range(4)])
+            self.ds = TensorDataset(x, torch.arange(len(x)) % 3)
+
+        def train_dataloader(self):
+            return DataLoader(self.ds, batch_size=8)
+
+        val_dataloader = test_dataloader = train_dataloader
+
+    model = COLLIDE2VEfficientLitModule(
+        backbone=functools.partial(JEDILinear, embedding_dim=8, num_blocks=1, channel_hidden=8),
+        optimizer=functools.partial(torch.optim.AdamW, lr=1e-3), scheduler=None, compile=False,
+        token_dim=8, use_padding_mask=False)
+    ckpt = ModelCheckpoint(dirpath=str(tmp_path), monitor="val/acc", mode="max")
+    trainer = L.Trainer(max_epochs=1, accelerator="cpu", callbacks=[ckpt], logger=False,
+                        enable_progress_bar=False, enable_model_summary=False)
+    dm = DM()
+    trainer.fit(model, dm)
+    out = trainer.test(model=model, datamodule=dm, ckpt_path=ckpt.best_model_path, weights_only=False, verbose=False)
+    assert "test/acc" in out[0]
+    for script in (train_script, eval_script):
+        calls = [ln for ln in inspect.getsource(script).splitlines() if "trainer.test(" in ln]
+        assert calls and all("weights_only=False" in ln for ln in calls), script.__name__

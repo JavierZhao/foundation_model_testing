@@ -117,7 +117,10 @@ def train(cfg: omegaconf.DictConfig) -> Tuple[Dict[str, Any], Dict[str, Any]]:
                 log.warning("No best checkpoint found! Using current model weights.")
                 ckpt_path = None
 
-    trainer.test(model=model, datamodule=datamodule, ckpt_path=ckpt_path)
+    # weights_only=False: our checkpoints store the hyperparameters, which for the models built from a
+    # backbone partial (src/models/collide2v_efficient.py) include the backbone class. The default
+    # (weights-only) loader refuses such a checkpoint. Only load checkpoints you trust.
+    trainer.test(model=model, datamodule=datamodule, ckpt_path=ckpt_path, weights_only=False)
     log.info(f"Final ckpt used: {ckpt_path}")
 
     test_metrics = trainer.callback_metrics
