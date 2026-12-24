@@ -1,0 +1,30 @@
+# @package model
+# Deep Sets: per-token MLP (phi) -> masked pooling -> MLP (rho). O(N), no token interactions:
+# the floor that the attention models are compared against.
+# Shared tokenizer (src/models/components/tokenizer.py) -> backbone; see src/models/collide2v_efficient.py.
+defaults:
+  - _self_
+  - scheduler: none
+
+_target_: src.models.collide2v_efficient.COLLIDE2VEfficientLitModule
+
+token_dim: 64             # tokenizer output width = backbone in_dim
+use_padding_mask: true    # mask padded objects (needs count: true on padded groups)
+compile: false
+
+backbone:
+  _target_: src.models.components.deep_sets.DeepSets
+  _partial_: true
+  phi_hidden: [256, 256, 256]
+  rho_hidden: [256, 128]
+  aggregation: [mean, max]     # mean | max | sum, or a list of them (concatenated)
+  act: gelu
+  dropout: 0.1
+
+optimizer:
+  _target_: torch.optim.AdamW
+  _partial_: true
+  lr: 2e-4
+  weight_decay: 1e-2
+  eps: 1e-09
+  betas: [0.9, 0.999]

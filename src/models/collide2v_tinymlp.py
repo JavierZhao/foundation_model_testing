@@ -52,12 +52,16 @@ class COLLIDE2VTinyMLPLitModule(LightningModule):
         optimizer: Callable,
         scheduler: Optional[Callable],
         compile: bool,
+        use_padding_mask: bool = False,
     ) -> None:
         """Initialize a `COLLIDE2VTinyMLPLitModule`.
 
         :param net: The model to train.
         :param optimizer: The optimizer to use for training.
         :param scheduler: The learning rate scheduler to use for training.
+        :param use_padding_mask: accepted and ignored, so that experiments which set
+            ``model.use_padding_mask`` for the token models also compose with ``model=tinyMLP``.
+            The MLP reads the flat vector: padded slots are zeros and the count columns are inputs.
         """
         super().__init__()
 

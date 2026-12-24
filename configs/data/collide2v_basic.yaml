@@ -8,6 +8,7 @@ preprocess: ${preprocess}
 
 # Keep only the first k objects of these sections when loading, e.g. {particles: 512}.
 # Vectorize once at the largest k, then slice: no re-vectorization per k. null = use everything.
+# 0 drops a section and its count column, e.g. {particles: 0} trains on the other objects only.
 max_tokens: null
 
 # Samples per ShuffleBuffer (train and val, per worker): memory ~ size * vlen * 4 B.

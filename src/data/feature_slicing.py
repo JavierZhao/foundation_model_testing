@@ -24,6 +24,10 @@ def slice_feature_map(
     any) is kept and still holds the full object count, so a padding mask built as
     ``arange(k) < count`` stays correct after slicing. Returns ``(None, feature_map)`` when there
     is nothing to slice.
+
+    ``0`` drops the section altogether, its count column included, so the model gets no input
+    from it (``{"particles": 0}``: jets, leptons, photons and MET only). At least one section
+    must remain.
     """
     if not max_tokens:
         return None, feature_map
@@ -42,10 +46,12 @@ def slice_feature_map(
         width = len(sec["columns"])
         new_sec = deepcopy(sec)
 
+        if name in max_tokens and int(max_tokens[name]) == 0:
+            continue  # section dropped: no columns, no feature-map entry
         if name in max_tokens and topk is not None:
             k = int(max_tokens[name])
-            if k <= 0:
-                raise ValueError(f"max_tokens[{name!r}] must be positive, got {k}")
+            if k < 0:
+                raise ValueError(f"max_tokens[{name!r}] must be 0 (drop the section) or positive, got {k}")
             k = min(k, int(topk))
             cols = list(range(start, start + k * width))
             if has_count:
@@ -62,4 +68,6 @@ def slice_feature_map(
         new_fm[name] = new_sec
         index_parts.append(np.asarray(cols, dtype=np.int64))
 
+    if not index_parts:
+        raise ValueError(f"max_tokens {dict(max_tokens)} drops every section")
     return np.concatenate(index_parts), new_fm

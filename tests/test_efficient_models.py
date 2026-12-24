@@ -6,6 +6,7 @@ import pytest
 import torch
 
 from src.models.collide2v_efficient import COLLIDE2VEfficientNet
+from src.models.components.deep_sets import DeepSets
 from src.models.components.jedi_linear import JEDILinear
 from src.models.components.linformer import LinformerClassifier
 from src.models.components.phat_jet import PHATJeT
@@ -37,10 +38,15 @@ def _build(name):
     if name == "sliding_window":
         return SlidingWindowPTv3(D_IN, C, enc_dims=[16, 24], enc_layers=[2, 1], enc_heads=[4, 4],
                                  enc_window_sizes=[6, 4], enc_patch_sizes=[9, 5], enc_strides=[2], grid_size=0.3)
+    if name == "deep_sets":
+        return DeepSets(D_IN, C, phi_hidden=[16, 16], rho_hidden=[16], aggregation=["mean", "max"])
+    if name == "deep_sets_sum":
+        return DeepSets(D_IN, C, phi_hidden=[16], rho_hidden=[], aggregation="sum", act="relu", dropout=0.1)
     raise KeyError(name)
 
 
-MODELS = ["linformer", "salt", "salt_1layer_shared", "jedi", "jedi_matched", "phat", "phat_flat", "sliding_window"]
+MODELS = ["linformer", "salt", "salt_1layer_shared", "jedi", "jedi_matched", "phat", "phat_flat", "sliding_window",
+          "deep_sets", "deep_sets_sum"]
 
 
 def _inputs(B, N, seed=0, pad_frac=None):
@@ -241,3 +247,32 @@ def test_salt_attention_conv_matches_direct_conv(heights, r):
     m = AttentionConvLayer(r, heights)
     s = torch.randn(2, 3, 37, r)
     assert torch.allclose(m(s), m.forward_reference(s), atol=1e-5)
+
+
+def test_deep_sets_ignores_token_order_and_rejects_bad_pooling():
+    net = _build("deep_sets").eval()
+    tok, _, mask = _inputs(3, 20, seed=3)
+    perm = torch.randperm(20, generator=torch.Generator().manual_seed(1))
+    assert torch.allclose(net(tok, mask), net(tok[:, perm], mask[:, perm]), atol=1e-5)
+    with pytest.raises(ValueError):
+        DeepSets(D_IN, C, aggregation="median")
+    with pytest.raises(ValueError):
+        DeepSets(D_IN, C, phi_hidden=[])
+
+
+@pytest.mark.parametrize("model", ["tinyTransformer", "tinyMLP", "deep_sets", "jedi_linear", "linformer", "salt",
+                                   "phat_jet", "sliding_window"])
+def test_every_model_composes_with_the_particle_experiment(model):
+    """An experiment sets model.use_padding_mask; every model config must accept it (tinyMLP did not)."""
+    import rootutils
+    from hydra import compose, initialize_config_dir
+    from hydra.core.global_hydra import GlobalHydra
+    from hydra.utils import instantiate
+
+    root = rootutils.find_root(search_from=__file__, indicator=".project-root")
+    GlobalHydra.instance().clear()
+    with initialize_config_dir(config_dir=str(root / "configs"), version_base="1.3"):
+        cfg = compose(config_name="train", overrides=["experiment=hf_pilot_t2_weighted", f"model={model}"])
+    module = instantiate(cfg.model)
+    assert module.hparams.use_padding_mask is True
+    GlobalHydra.instance().clear()

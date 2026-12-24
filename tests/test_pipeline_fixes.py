@@ -259,6 +259,25 @@ def test_slice_feature_map_offsets_and_count():
         slice_feature_map(fm, {"nope": 3})
 
 
+def test_slice_feature_map_zero_drops_the_section():
+    fm = _expanded_fm(6)
+    idx, new = slice_feature_map(fm, {"particles": 0})
+    assert list(new) == ["met"] and idx.tolist() == [19, 20]  # no particle slot and no particle count
+    assert (new["met"]["start"], new["met"]["end"]) == (0, 2)
+    assert "particles" in fm and fm["met"]["start"] == 19  # the input map is not modified
+    with pytest.raises(ValueError):
+        slice_feature_map(fm, {"particles": -1})
+    with pytest.raises(ValueError):
+        slice_feature_map(fm, {"particles": 0, "met": 0})
+    # a model built on the sliced map reads the sliced vector
+    from src.models.components.transformer import TinyTransformer
+    x = torch.randn(4, 21)
+    net = TinyTransformer(feature_map=new, d_model=16, n_heads=2, num_layers=1, d_ff=32, dropout=0.0,
+                          num_classes=3, use_padding_mask=True, count_norm={})
+    out = net(x[:, torch.from_numpy(idx)])
+    assert out.shape == (4, 3) and torch.isfinite(out).all()
+
+
 def test_denormalize_count_inverts_minmax():
     counts = torch.tensor([0.0, 3.0, 17.0, 250.0])
     s = MinMaxScaler()
