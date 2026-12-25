@@ -26,14 +26,14 @@ class Tiny(L.LightningModule):
         return torch.optim.SGD(self.parameters(), lr=0.1)
 
 
-def _fit(tmp_path, local, dst, **model_kw):
+def _fit(tmp_path, local, dst, max_epochs=3, ckpt_path=None, **model_kw):
     data = DataLoader(TensorDataset(torch.randn(8, 4), torch.arange(8) % 2), batch_size=4)
     ckpt = ModelCheckpoint(dirpath=str(local), filename="epoch_{epoch:03d}", monitor="val/acc", mode="max",
                            save_last=True, auto_insert_metric_name=False)
-    trainer = L.Trainer(max_epochs=3, accelerator="cpu", callbacks=[ckpt, CopyBestCheckpoint(str(dst))],
+    trainer = L.Trainer(max_epochs=max_epochs, accelerator="cpu", callbacks=[ckpt, CopyBestCheckpoint(str(dst))],
                         logger=False, enable_progress_bar=False, enable_model_summary=False,
                         default_root_dir=str(tmp_path))
-    trainer.fit(Tiny(**model_kw), data, data)
+    trainer.fit(Tiny(**model_kw), data, data, ckpt_path=ckpt_path)
     return trainer
 
 
@@ -51,6 +51,52 @@ def test_best_checkpoint_is_copied_when_the_fit_raises(tmp_path):
     with pytest.raises(RuntimeError, match="launch failure"):
         _fit(tmp_path, local, dst, fail_at_epoch=1)
     assert sorted(p.name for p in dst.iterdir()) == ["epoch_000.ckpt"]
+
+
+def test_resuming_a_copied_checkpoint_in_a_new_pod_keeps_the_best(tmp_path):
+    import shutil
+
+    local, first, second = tmp_path / "scratch", tmp_path / "run1" / "checkpoints", tmp_path / "run2" / "checkpoints"
+    _fit(tmp_path, local, first, max_epochs=2)
+    shutil.rmtree(local)  # the new pod's local disk is empty, but the checkpoint's saved state names a file on it
+    trainer = _fit(tmp_path, local, second, max_epochs=4, ckpt_path=str(first / "epoch_000.ckpt"))
+    assert trainer.current_epoch == 4  # it did resume and train on; val/acc never improves on epoch 0
+    best = trainer.checkpoint_callback.best_model_path
+    assert best == str(local / "epoch_000.ckpt") and (local / "epoch_000.ckpt").is_file()
+    assert sorted(p.name for p in second.iterdir()) == ["epoch_000.ckpt"]
+    assert (second / "epoch_000.ckpt").read_bytes() == (first / "epoch_000.ckpt").read_bytes()
+
+
+@pytest.mark.parametrize("max_epochs,kept", [(1, "epoch_000.ckpt"), (4, "epoch_001.ckpt")])
+def test_resuming_with_another_checkpoint_folder_when_the_old_one_is_not_writable(tmp_path, max_epochs, kept):
+    import shutil
+
+    old, first = tmp_path / "pod" / "scratch", tmp_path / "run1" / "checkpoints"
+    _fit(tmp_path, old, first, max_epochs=1)
+    shutil.rmtree(old)
+    (tmp_path / "pod").chmod(0o555)  # e.g. a pod checkpoint resumed where /scratch cannot be created
+    try:
+        local, second = tmp_path / "scratch2", tmp_path / "run2" / "checkpoints"
+        trainer = _fit(tmp_path, local, second, max_epochs=max_epochs, ckpt_path=str(first / "epoch_000.ckpt"))
+    finally:
+        (tmp_path / "pod").chmod(0o755)
+    # with a new folder Lightning forgets the old best score, so the first new epoch (if any) becomes the best
+    assert trainer.checkpoint_callback.best_model_path == str(local / kept)
+    assert sorted(p.name for p in second.iterdir()) == [kept]
+    assert (local / "epoch_000.ckpt").is_file() and not old.exists()
+
+
+def test_resuming_a_checkpoint_that_already_sits_in_the_checkpoint_folder(tmp_path):
+    import shutil
+
+    old, first, second = tmp_path / "scratch", tmp_path / "run1" / "checkpoints", tmp_path / "run2" / "checkpoints"
+    _fit(tmp_path, old, first, max_epochs=1)
+    shutil.rmtree(old)
+    before = (first / "epoch_000.ckpt").read_bytes()
+    # the new run writes its checkpoints where the resumed one is; no further epoch runs
+    trainer = _fit(tmp_path, first, second, max_epochs=1, ckpt_path=str(first / "epoch_000.ckpt"))
+    assert trainer.checkpoint_callback.best_model_path == str(first / "epoch_000.ckpt")
+    assert (first / "epoch_000.ckpt").read_bytes() == before and (second / "epoch_000.ckpt").read_bytes() == before
 
 
 def test_nothing_is_copied_when_checkpoints_are_already_in_dst(tmp_path):
