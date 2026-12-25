@@ -9,7 +9,7 @@ each stage is one Kubernetes Job rendered by `scripts/k8s_jobs.py`; every pod ru
 /data/raw/<process folder>/*.parquet               raw shards (staged from HF or EOS)
 /data/processed/<data.label>/vectorized/...        vectorize output
 /data/processed/<data.label>/preprocessed/...      preprocess output (+ norm_stats.json)
-/data/logs/                                        Hydra / MLflow logs, checkpoints
+/data/logs/                                        Hydra / MLflow logs, best checkpoint of each run
 ```
 
 Browse it read-only at https://collide2v-data.nrp-nautilus.io/ (public, no login; `k8s/expose/`).
@@ -48,7 +48,7 @@ python scripts/k8s_jobs.py vectorize --source hf --apply -- $EXP
 kubectl get pods -l app=collide2v,stage=vectorize
 # 2. when ALL vectorize pods have succeeded: pod 0 fits the normalization, then all apply it
 python scripts/k8s_jobs.py preprocess --apply -- $EXP
-# 3. train on one GPU (set data.batch_size for the GPU; logs and checkpoints go to /data/logs)
+# 3. train on one GPU (set data.batch_size for the GPU; logs and the best checkpoint go to /data/logs)
 python scripts/k8s_jobs.py train --apply -- $EXP trainer=gpu
 kubectl logs -f job/<job name>
 ```
@@ -56,6 +56,13 @@ kubectl logs -f job/<job name>
 Retries: each pod index is retried `--retries` times (default 2); finished files are skipped,
 so re-applying a deleted Job only redoes what is missing. A pod fails (rather than silently
 succeeding) when any expected output file is missing, e.g. a column absent from the parquet.
+
+Checkpoints: a train Job writes its checkpoints to the pod's local disk (`/scratch/checkpoints`) and
+copies the best one to `<run dir>/checkpoints/` on the volume when the fit ends (before the test stage)
+or fails. Some nodes write to the volume very slowly at times (about 0.1 MB/s), and a checkpoint per
+epoch then stalled training. The cost: `last.ckpt` is not kept, and a pod that is killed outright leaves
+no checkpoint. `--checkpoints-on-volume` restores the old behaviour (every checkpoint on the volume).
+To test a saved checkpoint again: `train=false ckpt_path=<run dir>/checkpoints/<file>`.
 
 ## Sizing (measured on one HF HH_4b shard, plan §10)
 

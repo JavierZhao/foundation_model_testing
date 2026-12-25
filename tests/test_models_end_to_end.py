@@ -37,14 +37,16 @@ class TinyData(L.LightningDataModule):
     val_dataloader = test_dataloader = train_dataloader
 
 
-@pytest.mark.parametrize("model", MODELS)
-def test_fit_and_test_with_the_experiment_callbacks(model, tmp_path, monkeypatch):
+# ("deep_sets", True): as a k8s train Job runs it, with the checkpoints on a local disk (scripts/k8s_jobs.py)
+@pytest.mark.parametrize("model,local_ckpt", [(m, False) for m in MODELS] + [("deep_sets", True)])
+def test_fit_and_test_with_the_experiment_callbacks(model, local_ckpt, tmp_path, monkeypatch):
     monkeypatch.delenv("C2V_STATUS_FILE", raising=False)
     root = rootutils.find_root(search_from=__file__, indicator=".project-root")
     GlobalHydra.instance().clear()
     with initialize_config_dir(config_dir=str(root / "configs"), version_base="1.3"):
         cfg = compose(config_name="train", overrides=[
-            "experiment=hf_pilot_t2_weighted", f"model={model}", f"paths.output_dir={tmp_path}"])
+            "experiment=hf_pilot_t2_weighted", f"model={model}", f"paths.output_dir={tmp_path}"]
+            + ([f"callbacks.model_checkpoint.dirpath={tmp_path}/scratch"] if local_ckpt else []))
     GlobalHydra.instance().clear()
     # how the count column was normalized (read by the padding mask); _event_batch stores count / 11
     (tmp_path / "norm_stats.json").write_text(json.dumps({
@@ -58,6 +60,11 @@ def test_fit_and_test_with_the_experiment_callbacks(model, tmp_path, monkeypatch
     trainer.fit(module, dm)
     best = trainer.checkpoint_callback.best_model_path
     assert best
+    on_volume = sorted(p.name for p in (tmp_path / "checkpoints").iterdir())
+    if local_ckpt:  # written to the local folder; the best one copied to the run folder before the test stage
+        assert best.startswith(f"{tmp_path}/scratch/") and on_volume == [best.rsplit("/", 1)[1]]
+    else:
+        assert best.startswith(f"{tmp_path}/checkpoints/") and "last.ckpt" in on_volume
     trainer.test(model=module, datamodule=dm, ckpt_path=best, weights_only=False)  # as src/train.py does
     metrics = trainer.callback_metrics
     assert "test/acc" in metrics and torch.isfinite(metrics["test/loss"])

@@ -91,6 +91,15 @@ def test_render_jobs(tmp_path, monkeypatch):
     assert "value" not in env["WANDB_API_KEY"]  # key never in the manifest
     assert env["WANDB_ENTITY"]["value"] == "ent" and env["C2V_STATUS_FILE"]["value"].endswith(".json")
     assert tr["metadata"]["annotations"]["collide2v/wandb-url"].startswith("https://wandb.ai/ent/collide2v/runs/")
+    # checkpoints go to the pod's local disk unless asked otherwise or the caller already chose a folder
+    cmd = lambda job: job["spec"]["template"]["spec"]["containers"][0]["command"][2]
+    local = "callbacks.model_checkpoint.dirpath=/scratch/checkpoints"
+    assert cmd(tr).count(local) == 1
+    assert local not in cmd(parse(a("train", "--checkpoints-on-volume")))
+    assert "dirpath" not in cmd(vec)
+    ov.append("callbacks.model_checkpoint.dirpath=/data/mine")
+    assert local not in cmd(parse(a("train"))) and "dirpath=/data/mine" in cmd(parse(a("train")))
+    ov.pop()
     a100 = parse(a("train", "--gpu-resource", "nvidia.com/a100", "--logger", "csv"))
     c = a100["spec"]["template"]["spec"]["containers"][0]
     assert c["resources"]["requests"]["nvidia.com/a100"] == 1 and "nvidia.com/gpu" not in c["resources"]["requests"]

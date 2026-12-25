@@ -1,0 +1,5 @@
+# Copies the best checkpoint to `dst` when the fit ends or fails. A no-op while model_checkpoint.dirpath
+# is `dst` itself (the default); k8s train Jobs write checkpoints to the pod's local disk and rely on this.
+copy_best_checkpoint:
+  _target_: src.callbacks.copy_checkpoint.CopyBestCheckpoint
+  dst: ${paths.output_dir}/checkpoints

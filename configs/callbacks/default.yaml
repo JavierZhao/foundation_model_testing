@@ -7,6 +7,7 @@ defaults:
   - multiclassROC
   - savelogits
   - status_file
+  - copy_best_checkpoint
   - _self_
 
 model_checkpoint:

@@ -40,6 +40,7 @@ sys.path.insert(0, str(REPO))
 DEFAULT_IMAGE = "pytorch/pytorch:2.14.1-cuda12.6-cudnn9-runtime"
 DEFAULT_CODE_REPO = "JavierZhao/foundation_model_testing"
 DEFAULT_COUNTS = "src/utils/nEvents_scan/hf_collide1m_file_event_counts.json"
+LOCAL_CHECKPOINTS = "/scratch/checkpoints"  # on the pod's emptyDir
 STAGE_DEFAULTS = {  # cpu, memory (requests; limits are 1.2x), scratch
     "vectorize": ("2", "8Gi", "20Gi"),
     "preprocess": ("2", "6Gi", "20Gi"),
@@ -218,6 +219,13 @@ def render(a) -> dict:
     if a.stage == "train" and a.logger != "config" and not any(o.split("=")[0].lstrip("+~") == "logger" for o in overrides):
         overrides.append(f"logger={a.logger}")
     cfg = compose(overrides)
+    if a.stage == "train" and not a.checkpoints_on_volume:
+        # Writing a checkpoint per epoch to the volume has stalled training on slow nodes: write them to
+        # the pod's local disk; the copy_best_checkpoint callback puts the best one on the volume.
+        cbs = cfg.get("callbacks") or {}
+        chosen = any(o.split("=")[0].lstrip("+~") == "callbacks.model_checkpoint.dirpath" for o in overrides)
+        if not chosen and cbs.get("model_checkpoint") and cbs.get("copy_best_checkpoint"):
+            overrides.append(f"callbacks.model_checkpoint.dirpath={LOCAL_CHECKPOINTS}")
     label = cfg.data.label
     name = a.name or k8s_name("zz-c2v", a.owner, a.stage, label)
     ref = a.code_ref or git_head()
@@ -291,6 +299,10 @@ def main(argv=None):
                     help="train: most A100s one owner may have pending or running (agreed share: 4)")
     ap.add_argument("--gpu-product", nargs="*", default=None, help="train: allowed nvidia.com/gpu.product values")
     ap.add_argument("--shm", default="16Gi", help="train: /dev/shm size for DataLoader workers")
+    ap.add_argument("--checkpoints-on-volume", action="store_true",
+                    help="train: write every checkpoint (best and last.ckpt) straight to the volume, as before. "
+                         "Default: checkpoints stay on the pod's local disk and the best one is copied to the "
+                         "run's checkpoints folder on the volume when the fit ends or fails")
     ap.add_argument("--pvc", default="collide2v-data")
     ap.add_argument("--region", default="us-west", help="must match the PVC (rook-cephfs is us-west)")
     ap.add_argument("--owner", default=os.environ.get("C2V_OWNER") or getpass.getuser(),
