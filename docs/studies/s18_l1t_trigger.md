@@ -29,8 +29,9 @@ Hugging Face `fastmachinelearning/collide-1m` (`src/data/hf_source.py`; counts i
    HH_4b, QCD_inclusive, Minbias. Label `s18_l1t_v1`. Vectorize and preprocess with `scripts/k8s_jobs.py`
    (`--source hf`), exactly like the HF pilot in `docs/nrp.md`.
 2. Cut-based reference: HT / leading-jet / quad-jet thresholds computed on L1T jets, tuned so the minbias rate
-   matches a fixed budget (e.g. the equivalent of a few kHz at 40 MHz × PU 200; agree the number with Zihan).
-   Report signal efficiency at that rate.
+   matches a fixed budget, given as the fraction of minbias events that pass (agree the number with Zihan, and
+   how a pass fraction converts to a rate: each simulated event is already one bunch crossing with 200 overlaid
+   interactions, so do not multiply by the pileup). Report signal efficiency at that pass fraction.
 3. Teacher: the existing TinyTransformer or ParticleNet-style model on the same inputs.
 4. Student: a small Deep Sets (few hundred to few thousand parameters) trained directly and distilled from the
    teacher. Report signal efficiency at the fixed minbias rate, and parameter count / MACs (hls4ml-friendly).

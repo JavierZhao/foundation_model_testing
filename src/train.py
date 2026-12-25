@@ -105,23 +105,27 @@ def train(cfg: omegaconf.DictConfig) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     if cfg.get("test"):
         log.info("Starting testing!")
 
-        # Case 1: User supplied an explicit checkpoint
-        if hasattr(cfg, "ckpt_path") and cfg.ckpt_path:
-            ckpt_path = cfg.ckpt_path
-            log.info(f"Using user-specified checkpoint for testing: {ckpt_path}")
-
-        else:
-            # Case 2: Use trainer's best checkpoint (only valid if training ran)
-            ckpt_path = trainer.checkpoint_callback.best_model_path
+        if cfg.get("train"):
+            # After a fit, also one resumed from cfg.ckpt_path: the best checkpoint of this run
+            # (not the checkpoint the fit was resumed from).
+            ckpt_cb = trainer.checkpoint_callback
+            ckpt_path = ckpt_cb.best_model_path if ckpt_cb is not None else ""
             if not ckpt_path:
                 log.warning("No best checkpoint found! Using current model weights.")
                 ckpt_path = None
+        elif cfg.get("ckpt_path"):
+            # Test only (train=false): the checkpoint the user named
+            ckpt_path = cfg.ckpt_path
+            log.info(f"Using user-specified checkpoint for testing: {ckpt_path}")
+        else:
+            log.warning("No training and no ckpt_path: testing the freshly initialized model.")
+            ckpt_path = None
 
-    # weights_only=False: our checkpoints store the hyperparameters, which for the models built from a
-    # backbone partial (src/models/collide2v_efficient.py) include the backbone class. The default
-    # (weights-only) loader refuses such a checkpoint. Only load checkpoints you trust.
-    trainer.test(model=model, datamodule=datamodule, ckpt_path=ckpt_path, weights_only=False)
-    log.info(f"Final ckpt used: {ckpt_path}")
+        # weights_only=False: our checkpoints store the hyperparameters, which for the models built from a
+        # backbone partial (src/models/collide2v_efficient.py) include the backbone class. The default
+        # (weights-only) loader refuses such a checkpoint. Only load checkpoints you trust.
+        trainer.test(model=model, datamodule=datamodule, ckpt_path=ckpt_path, weights_only=False)
+        log.info(f"Final ckpt used: {ckpt_path}")
 
     test_metrics = trainer.callback_metrics
 

@@ -15,7 +15,8 @@ memory grows linearly in N, so the figure must state the kernel (`--sdpa-backend
 1. Wrap the harness in a k8s Job (one GPU, `--gpu-resource nvidia.com/a100` or the generic resource with
    `--gpu-product`), writing CSV/JSON to `/data/results/s11x/<gpu>/`.
 2. Sweep: every model at matched width; N up to 16k; batch 1 and a training batch; `--valid-frac` at the real
-   fractions (T2-weighted ~0.3, T2-all ~0.03 of k = 8192 is real); both SDPA backends for the baseline.
+   fractions (T2-weighted: about 0.2 to 0.35 of k = 512 is real; T2-all: about 0.7 of k = 8192, median 5,873
+   candidates per event on HH_4b); both SDPA backends for the baseline.
 3. Paper figure: log-log, one panel per metric, vector PDF, Arial, no chart junk (ask Zihan for the lab figure
    guide). Table of FLOPs and parameters at N = 512, 2k, 8k.
 4. Log in `docs/studies/s11x.md`.
