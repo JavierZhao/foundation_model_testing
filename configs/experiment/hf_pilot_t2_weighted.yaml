@@ -88,8 +88,9 @@ preprocess:
 trainer:
   accumulate_grad_batches: 32
 
-# The pilot runs reported so far stopped after 10 epochs without a better val/acc. Until 2026-12-25 this
-# was given on the command line (callbacks.early_stopping.patience=10); the callback default is 100.
+# Every reported pilot run except the first (2026-12-21, callback default of 100, ran all 50 epochs)
+# stopped after 10 epochs without a better val/acc. Until 2026-12-25 this was given on the command line
+# (callbacks.early_stopping.patience=10).
 callbacks:
   early_stopping:
     patience: 10
