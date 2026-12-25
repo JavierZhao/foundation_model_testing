@@ -35,7 +35,8 @@ ClusteredLinformerAttention: q, k, v = x Wq, x Wk, x Wv (no bias), split into he
 Padding mask: q, k and v of padded tokens are set to 0 before the projections, so padded tokens
 add nothing to k' / v' and their score rows are 0 going into the attention conv (the same value
 the conv's own 'same' zero padding uses). Pooling is masked. With masking the output does not
-depend on padded values nor on how many padded slots precede seq_len.
+depend on padded values nor on how many padded slots follow the last real token (padded slots
+BETWEEN real tokens do matter: E/F rows and partitions belong to slot indices).
 
 Not ported: the shuffle_all / shuffle_234 / shuffle_34 ablations (random chunk permutations),
 vertical_stride > 1 (bilinear resize; all training scripts use 1), and PHAT-JeT Linformer's

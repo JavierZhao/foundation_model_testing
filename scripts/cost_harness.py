@@ -12,7 +12,9 @@ length N, measures on synthetic tokens (the tokenizer is bypassed, so no data is
   * FLOPs with torch.utils.flop_counter.FlopCounterMode (forward, and forward+backward, both in
     train mode so nn.TransformerEncoder's inference fast path cannot hide its matmuls). Only
     matmul / conv / attention kernels are counted: sort, scatter/gather, softmax, norms and
-    elementwise ops are not.
+    elementwise ops are not. The counter reports 2 FLOPs per multiply-accumulate. The fused attention
+    kernel (F.scaled_dot_product_attention: full attention, PHAT-JeT's patch attention) is counted
+    the same on CPU and GPU (see _cpu_attention_formulas; torch alone counts 0 for it on CPU).
   * parameter count (per N: the Linformer's E/F grow with N; the TinyTransformer count excludes its
     tokenizer, which is not used here)
 
@@ -144,8 +146,27 @@ def peak_mb(fn, device):
     return (torch.cuda.max_memory_allocated(device) - base) / 2**20
 
 
+def _cpu_attention_formulas():
+    """FLOP formulas for the CPU's fused attention kernel. torch's counter has formulas for the CUDA
+    kernels behind F.scaled_dot_product_attention (and their backward) but none for the CPU one
+    (aten::_scaled_dot_product_flash_attention_for_cpu), which it counts as 0: full attention then
+    looks linear in N on a CPU run. The same formulas apply (the argument order is the same)."""
+    import torch.utils.flop_counter as fc
+    ops = {"_scaled_dot_product_flash_attention_for_cpu": getattr(fc, "sdpa_flop", None),
+           "_scaled_dot_product_flash_attention_for_cpu_backward": getattr(fc, "sdpa_backward_flop", None)}
+
+    def as_is(formula):  # torch's formulas already take tensors; tell the counter not to wrap them again
+        def f(*args, **kwargs):
+            return formula(*args, **kwargs)
+        f._get_raw = True
+        return f
+
+    return {getattr(torch.ops.aten, name): as_is(formula) for name, formula in ops.items()
+            if formula is not None and hasattr(torch.ops.aten, name)}
+
+
 def flops(fn):
-    with FlopCounterMode(display=False) as fc:
+    with FlopCounterMode(display=False, custom_mapping=_cpu_attention_formulas()) as fc:
         fn()
     return fc.get_total_flops()
 

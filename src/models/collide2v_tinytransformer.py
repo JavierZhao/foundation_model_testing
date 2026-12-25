@@ -104,6 +104,8 @@ class COLLIDE2VTransformerLitModule(LightningModule):
         self.val_loss.reset()
         self.val_acc.reset()
         self.val_acc_best.reset()
+        self.val_auroc_best.reset()
+        self.val_roc.reset()
 
     def model_step(
         self, batch: Tuple[torch.Tensor, torch.Tensor]
@@ -168,31 +170,21 @@ class COLLIDE2VTransformerLitModule(LightningModule):
         self.log("val/f1", self.val_f1, on_step=False, on_epoch=True, prog_bar=True)
         self.log("val/auroc", self.val_auroc, on_step=False, on_epoch=True, prog_bar=True)
 
-        # TPR@FPR 1e-2 calculation and logging
+        return {"probs": probs}
+
+    def _log_val_tpr_at_fpr(self, target_fpr: float = 1e-2) -> None:
+        """Macro TPR at a fixed FPR from the ROC of the WHOLE validation epoch (the curve is
+        accumulated over all batches in validation_step; one batch of 64 has too few negatives per
+        class to resolve an FPR of 1e-2, and a mean of per-batch values depends on the batch size)."""
         try:
-            fpr, tpr, _ = self.val_roc.compute()   # shapes: (C, N)
-
-            # TPR@FPR per class
-            target_fpr = 1e-2
-            tpr_at_fpr_vals = []
-
-            for c in range(len(fpr)):
-                fpr_c = fpr[c].detach().cpu().numpy()
-                tpr_c = tpr[c].detach().cpu().numpy()
-
-                tpr_interp = np.interp(target_fpr, fpr_c, tpr_c)
-                tpr_at_fpr_vals.append(tpr_interp)
-
-            tpr_macro = float(np.mean(tpr_at_fpr_vals))
-            self.log("val/tpr_macro_at_1e-2", tpr_macro)
-
+            fpr, tpr, _ = self.val_roc.compute()   # per class
+            vals = [np.interp(target_fpr, fpr[c].detach().cpu().numpy(), tpr[c].detach().cpu().numpy())
+                    for c in range(len(fpr))]
+            self.log("val/tpr_macro_at_1e-2", float(np.mean(vals)))
         except Exception as e:
             print(e)
             self.log("val/tpr_macro_at_1e-2", torch.tensor(0.0), prog_bar=False)
-
         self.val_roc.reset()
-
-        return {"probs": probs}
 
     def on_validation_epoch_end(self) -> None:
         "Lightning hook that is called when a validation epoch ends."
@@ -207,6 +199,7 @@ class COLLIDE2VTransformerLitModule(LightningModule):
         except Exception:
             auroc = torch.tensor(0.0, device=self.device)
 
+        self._log_val_tpr_at_fpr()
         self.val_acc_best(acc)  # update best so far val acc
         self.val_auroc_best(auroc)  # update best so far val auroc
         # log `val_acc_best` as a value through `.compute()` method, instead of as a metric object

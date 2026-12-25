@@ -110,8 +110,8 @@ def test_padding_invariance(name, mode):
 
 @pytest.mark.parametrize("name", MODELS)
 def test_padding_length_invariance(name):
-    """Appending more padded slots does not change the logits (the output does not depend on
-    the padded sequence length, e.g. on k_max)."""
+    """Appending more padded slots after existing trailing padding does not change the logits.
+    (Not the same as independence of k_max: see test_padding_position_matters_only_where_documented.)"""
     torch.manual_seed(0)
     m = _build(name).eval()
     tok, coords, mask = _inputs(3, 60, pad_frac=0.25)

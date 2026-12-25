@@ -5,8 +5,15 @@ Backbone API (all ports):
     forward(tokens (B, N, in_dim), mask (B, N) bool or None, coords (B, N, 2) or None) -> logits
     class attribute ``needs_coords``: True if the model uses (eta, phi) coordinates.
 
-``mask`` True = real token. Padded tokens never influence the logits (they are excluded from
-every cross-token operation and pooled out); ``mask=None`` means all tokens are real.
+``mask`` True = real token. The CONTENT of padded tokens never influences the logits (they are
+excluded from every cross-token operation and pooled out); ``mask=None`` means all tokens are real.
+Their POSITION can: Linformer / SAL-T (E/F rows and partitions), PHAT-JeT (patches) and the sliding
+window (windows) are defined on the slot index, so the logits change when padded slots sit between
+real tokens instead of after them (the tokenizer pads after each group, so a different topk is a
+different layout). Appending padded slots at the end changes nothing, except for the sliding
+window with shifted windows, whose cyclic shift needs at least window_size // 2 padded slots at
+the end (per stage) to be independent of their number. Deep Sets, JEDI-Linear and full attention
+depend on neither. Tests: test_padding_invariance, test_padding_position_matters_only_where_documented.
 The TF models end in softmax/sigmoid; the ports return logits (CrossEntropyLoss applies it).
 """
 from typing import Optional

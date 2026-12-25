@@ -18,8 +18,10 @@ import torch.nn as nn
 def denormalize_count(x: torch.Tensor, norm_type: str, params: Dict[str, float]) -> torch.Tensor:
     """Invert the count normalization written by preprocessing and round to whole objects.
 
-    Mirrors src/preprocessing/normalization.py: minmax uses (x - min) / (max - min + 1e-6);
-    robust and standard leave exact zeros untouched, so a zero maps back to zero.
+    Mirrors src/preprocessing/normalization.py: minmax uses (x - min) / (max - min + 1e-6) and is
+    inverted exactly. robust and standard leave exact zeros untouched, so a zero maps back to zero,
+    but a count equal to the fitted median / mean is ALSO normalized to 0 and comes back as 0: they
+    are not safe for a padding mask (the tokenizer refuses them).
     """
     if norm_type in (None, "none"):
         raw = x
@@ -147,6 +149,13 @@ class COLLIDE2VTokenizer(nn.Module):
             missing = [g for g in self.count_feature_groups if g not in self.count_norm]
             if missing:
                 raise ValueError(f"use_padding_mask needs count_norm for groups {missing}")
+            # robust / standard scaling map a count equal to the fitted median / mean to exactly 0, the
+            # value they also give a count of 0: such events would have the whole group masked.
+            bad = {g: self.count_norm[g].get("type") for g in self.count_feature_groups
+                   if self.count_norm[g].get("type") in ("robust", "standard")}
+            if bad:
+                raise ValueError(f"use_padding_mask cannot recover object counts from {bad}: normalize counts "
+                                 "with minmax (preprocess.feature_normalizations.count) or leave them raw")
 
         # ---- Event token projection ----
         # Number of count scalars = number of groups with count=True
