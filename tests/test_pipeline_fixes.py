@@ -351,6 +351,46 @@ def test_slice_feature_map_count_keeps_only_the_count():
 
 
 @pytest.mark.parametrize("interleave_files", [1, 18])
+def test_training_events_are_the_same_in_every_run(tmp_path, interleave_files):
+    """More events stored than the per-class limit: the limit must pick the same events whatever the
+    seed and the directory listing order; only the order they come in may change."""
+    import os
+    import random
+
+    sizes = {"a": [50, 50, 50], "b": [40, 70], "c": [100, 5]}
+    for lab, (c, ns) in enumerate(sizes.items()):
+        (tmp_path / c).mkdir()
+        for f, n in enumerate(ns):
+            np.save(tmp_path / c / f"s{f}_x.npy", np.arange(n, dtype=np.float32)[:, None] + 1000 * lab + 100 * f)
+            np.save(tmp_path / c / f"s{f}_y.npy", np.full(n, lab))
+    kw = dict(per_class_limit=90, classnames=list(sizes), folder_map={c: c for c in sizes},
+              interleave_files=interleave_files)
+    events = lambda ds: [(float(x[0]), int(y)) for x, y in ds]
+    runs = {seed: events(LocalVectorDataset(str(tmp_path), shuffle_seed=seed, **kw)) for seed in range(8)}
+    # whole files in sorted order, then the first rows of the next: a = s0 + 40 of s1, b = s0 + 50 of s1, c = 90 of s0
+    want = sorted([(float(i), 0) for i in range(50)] + [(100.0 + i, 0) for i in range(40)]
+                  + [(1000.0 + i, 1) for i in range(40)] + [(1100.0 + i, 1) for i in range(50)]
+                  + [(2000.0 + i, 2) for i in range(90)])
+    assert all(sorted(r) == want for r in runs.values())
+    assert len({tuple(r) for r in runs.values()}) > 1           # the order does follow the seed
+    assert runs[3] == events(LocalVectorDataset(str(tmp_path), shuffle_seed=3, **kw))
+    # without a seed the order comes from Python's global generator (seeded by L.seed_everything)
+    random.seed(5); first = events(LocalVectorDataset(str(tmp_path), **kw))
+    random.seed(5); again = events(LocalVectorDataset(str(tmp_path), **kw))
+    assert first == again and sorted(first) == want
+    # validation / test (no shuffling) and a reversed directory listing: same events, same order
+    plain = events(LocalVectorDataset(str(tmp_path), shuffle_file_order=False, **kw))
+    listdir = os.listdir
+    try:
+        os.listdir = lambda d: sorted(listdir(d), reverse=True)
+        assert events(LocalVectorDataset(str(tmp_path), shuffle_file_order=False, **kw)) == plain
+        assert sorted(events(LocalVectorDataset(str(tmp_path), shuffle_seed=0, **kw))) == want
+    finally:
+        os.listdir = listdir
+    assert sorted(plain) == want
+
+
+@pytest.mark.parametrize("interleave_files", [1, 18])
 def test_per_class_limit_does_not_depend_on_num_workers(tmp_path, interleave_files):
     """Classes with fewer files than workers must still deliver their full per-class limit."""
     sizes = {"a": [50, 50], "b": [30, 40, 50], "c": [100], "d": [20, 20]}   # d has less than the limit

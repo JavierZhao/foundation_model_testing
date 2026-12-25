@@ -10,8 +10,11 @@ class LocalVectorDataset(IterableDataset):
     """Stream samples from preprocessed .npy shards on EOS or local storage."""
 
     def __init__(self, base_dir, per_class_limit=None, shuffle_file_order=True, classnames=None, folder_map=None,
-                 column_index=None, interleave_files=1):
+                 column_index=None, interleave_files=1, shuffle_seed=None):
         super().__init__()
+        # Order of the files when shuffle_file_order is set. None: drawn from Python's global generator
+        # (which L.seed_everything seeds). Which events are used never depends on it, see _plan_files.
+        self.shuffle_seed = shuffle_seed
         # >1: each worker keeps this many files open (memory-mapped) and takes rows from them
         # round-robin, so batches mix classes even when the ShuffleBuffer is smaller than a file.
         # 1 = stream one file after another (original behaviour).
@@ -45,16 +48,12 @@ class LocalVectorDataset(IterableDataset):
 
         all_files = []
         for class_dir in self.class_dirs:
-            files_x = [f for f in os.listdir(class_dir) if f.endswith("_x.npy")]
+            # sorted: os.listdir order is arbitrary and can differ between copies of the same data
+            files_x = sorted(f for f in os.listdir(class_dir) if f.endswith("_x.npy"))
             for fx in files_x:
                 all_files.append((class_dir, fx))
 
         self.all_files = all_files
-
-        # --- Global shuffle across all class shards ---
-        if self.shuffle:
-            rng = random.Random()
-            rng.shuffle(self.all_files)
 
         self.file_plan = self._plan_files()
 
@@ -63,9 +62,14 @@ class LocalVectorDataset(IterableDataset):
 
         The per-class limit is shared out over files here, before files are split between DataLoader
         workers. (Dividing the limit by num_workers instead under-delivers every class that has
-        fewer files than there are workers.)"""
+        fewer files than there are workers.)
+
+        The limit is applied to the files in sorted order, so the same events are used in every run
+        and for every seed: whole files first, then the first rows of the next one. Only afterwards
+        is the file order shuffled. (Shuffling first made the events themselves change from run to
+        run whenever a class stored more events than the limit.)"""
         if self.per_class_limit is None:
-            return self._alternate_classes([(d, fx, None) for d, fx in self.all_files])
+            return self._alternate_classes(self._shuffled([(d, fx, None) for d, fx in self.all_files]))
         plan, taken = [], {}
         for class_dir, fx in self.all_files:
             remain = self.per_class_limit - taken.get(class_dir, 0)
@@ -76,7 +80,14 @@ class LocalVectorDataset(IterableDataset):
             taken[class_dir] = taken.get(class_dir, 0) + rows
             if rows > 0:
                 plan.append((class_dir, fx, rows))
-        return self._alternate_classes(plan)
+        return self._alternate_classes(self._shuffled(plan))
+
+    def _shuffled(self, plan):
+        """Training only: the planned files in a random order (seeded by ``shuffle_seed`` if given)."""
+        if self.shuffle:
+            seed = random.getrandbits(64) if self.shuffle_seed is None else self.shuffle_seed
+            random.Random(seed).shuffle(plan)
+        return plan
 
     def _alternate_classes(self, plan):
         """Training only: order files class by class in turn (A1 B1 C1 A2 B2 ...), so any window of

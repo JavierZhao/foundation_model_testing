@@ -81,6 +81,7 @@ class COLLIDE2VDataModule(LightningDataModule):
         max_tokens: Optional[Dict[str, Any]] = None,
         shuffle_buffer_size: int = 100_000,
         interleave_files: int = 1,
+        shuffle_seed: Optional[int] = None,
     ):
         """Initialize a `COLLIDE2VDataModule`."""
         super().__init__()
@@ -107,6 +108,7 @@ class COLLIDE2VDataModule(LightningDataModule):
         self.shuffle_buffer_size = int(shuffle_buffer_size)
         # Training stream only: files open at once per worker, read round-robin (1 = sequential).
         self.interleave_files = int(interleave_files)
+        self.shuffle_seed = None if shuffle_seed is None else int(shuffle_seed)
 
         self.vlen = compute_vlen(self.datasets_config)
 
@@ -221,7 +223,8 @@ class COLLIDE2VDataModule(LightningDataModule):
             self.trainstream = LocalVectorDataset(os.path.join(self.paths["eos_preproc_dir"], "train"),
                                                   per_class_limit=self.train_val_test_split_per_class[0],
                                                   shuffle_file_order=True, classnames=self.classnames, folder_map=self.folder,
-                                                  column_index=self.column_index, interleave_files=self.interleave_files)
+                                                  column_index=self.column_index, interleave_files=self.interleave_files,
+                                                  shuffle_seed=self.shuffle_seed)
             self.valstream = LocalVectorDataset(os.path.join(self.paths["eos_preproc_dir"], "val"),
                                                 per_class_limit=self.train_val_test_split_per_class[1],
                                                 shuffle_file_order=False, classnames=self.classnames, folder_map=self.folder,

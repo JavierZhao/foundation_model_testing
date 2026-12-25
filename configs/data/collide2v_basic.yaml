@@ -19,6 +19,9 @@ shuffle_buffer_size: 100000
 # with a buffer smaller than ~one file (10k events = one class) batches would be single-class;
 # interleaving fixes that without more memory (mmap). 1 = sequential (original behaviour).
 interleave_files: 1
+# Order in which the training files are read: follows the run's seed. Which events are used does not
+# depend on it (the per-class limit takes the same events in every run).
+shuffle_seed: ${oc.select:seed,null}
 
 
 # IMPORTANT: IF YOU CHANGE THE SPLITS OR ANY DATASET CONFIG, CHOOSE A NEW LABEL OR DELETE DATA FOR EXISTING LABELS TO AVOID CONFLICTS!
