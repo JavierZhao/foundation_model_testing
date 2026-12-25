@@ -65,19 +65,23 @@ data:
         - FullReco_Electron_Phi
         - FullReco_Electron_EhadOverEem
         - FullReco_Electron_IsolationVarRhoCorr
+      count: false   # as built for label v3 (the EOS configs now set true)
     muons:
       cols:
         - FullReco_MuonTight_PT
         - FullReco_MuonTight_Eta
         - FullReco_MuonTight_Phi
         - FullReco_MuonTight_IsolationVarRhoCorr
+      count: false   # as built for label v3 (the EOS configs now set true)
     photons:
       cols:
         - FullReco_PhotonTight_PT
         - FullReco_PhotonTight_Eta
         - FullReco_PhotonTight_Phi
+      count: false   # as built for label v3 (the EOS configs now set true)
 
 preprocess:
+  padding_from_counts: false   # as built for label v3 (the EOS configs now set true)
   section_transforms:
     particles:
       pid: identity

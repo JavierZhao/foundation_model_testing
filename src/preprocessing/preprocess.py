@@ -73,6 +73,16 @@ class PreprocessingPipeline:
         self.feature_normalizations = self.cfg["feature_normalizations"]
         # Optional per-section overrides, e.g. {"particles": {"pid": "index", "charge": "index"}}
         self.section_transforms = self.cfg.get("section_transforms", None) or {}
+        # True: padding is whatever lies beyond each section's count, so a real zero (PuppiW = 0,
+        # phi = 0, zero mass) is transformed and scaled like any other value, and every padded slot
+        # comes out as exact zeros. False (default, the original convention): every exact zero is
+        # taken to be padding by the scalers and the phi expansion.
+        self.padding_from_counts = bool(self.cfg.get("padding_from_counts", False))
+        if self.padding_from_counts:
+            missing = [n for n, s in self.original_fm.items() if s.get("topk") is not None and not s.get("count", False)]
+            if missing:
+                raise ValueError(f"preprocess.padding_from_counts needs `count: true` for every section with "
+                                 f"topk slots; missing for {missing}")
 
         self.expanded_fm = build_expanded_feature_map(
             self.original_fm, self.feature_transforms, self.section_transforms
@@ -317,7 +327,8 @@ class PreprocessingPipeline:
                     group_name = infer_group(raw_name)
                     transform_name = sec_tf.get(group_name, "identity")
 
-                    xt = apply_transform(x, transform_name, group_name, valid=valid)
+                    xt = apply_transform(x, transform_name, group_name, valid=valid,
+                                         padding_from_counts=self.padding_from_counts)
                     if xt.dim() == 1:
                         xt = xt.unsqueeze(-1)
                     cols_out.append(xt)
@@ -356,10 +367,13 @@ class PreprocessingPipeline:
             # Get flat values from all columns that belong to this group
             group_indices = [i for i, g in enumerate(col_groups) if g == group_name]
             values = X[:, group_indices].reshape(-1)  # flatten top-k together
+            valid = self._valid_entries(X, group_indices)
+            if valid is not None:
+                valid = valid.reshape(-1)
 
             # Use the normalization registry
             normalizer = create_normalizer(norm_type, epsilon=1e-6)
-            normalizer.fit(values)  # compute stats
+            normalizer.fit(values, valid)  # compute stats
 
             stats["block_group_stats"][group_name] = {
                 k: float(v) if isinstance(v, torch.Tensor) else v
@@ -370,7 +384,8 @@ class PreprocessingPipeline:
             "normalization_mode_per_feature_group": OmegaConf.to_container(self.feature_normalizations, resolve=True)
             if OmegaConf.is_config(self.feature_normalizations) else dict(self.feature_normalizations),
             "num_examples_fit": X.shape[0],
-            "num_features_expanded": X.shape[1]
+            "num_features_expanded": X.shape[1],
+            "padding_from_counts": self.padding_from_counts,
         }
         return stats
 
@@ -395,9 +410,45 @@ class PreprocessingPipeline:
 
             normalizer = create_normalizer(norm_type)
             normalizer.load_state_dict(block_stats[group_name])
-            out[:, j] = normalizer.transform(X_expanded[:, j])
+            valid = self._valid_entries(X_expanded, [j])
+            out[:, j] = normalizer.transform(X_expanded[:, j], None if valid is None else valid[:, 0])
 
         return out
+
+    def _column_slots(self) -> List[tuple]:
+        """For each expanded column, in the order of `_transform_only()`: (expanded index of its
+        section's count column, object slot), or (None, 0) for a column that is always real (a
+        section without a count, or the count column itself)."""
+        if getattr(self, "_column_slots_cache", None) is None:
+            slots, offset = [], 0
+            for section_name, section in self.original_fm.items():
+                topk_raw = section.get("topk", None)
+                topk_internal = topk_raw if topk_raw is not None else 1
+                has_count = section.get("count", False)
+                sec_tf = transforms_for_section(self.feature_transforms, section_name, self.section_transforms)
+                width = len(expand_feature_columns(section["columns"], sec_tf))
+                count_col = offset + topk_internal * width if has_count else None
+                for obj_idx in range(topk_internal):
+                    slots.extend([(count_col, obj_idx)] * width)
+                if has_count:
+                    slots.append((None, 0))
+                offset += topk_internal * width + int(bool(has_count))
+            self._column_slots_cache = slots
+        return self._column_slots_cache
+
+    def _valid_entries(self, X_expanded: torch.Tensor, cols: List[int]):
+        """Bool [N, len(cols)]: True where the entry belongs to a real object, read from the
+        (still un-normalized) count columns of ``X_expanded``. None unless padding_from_counts."""
+        if not self.padding_from_counts:
+            return None
+        slots = self._column_slots()
+        valid = torch.ones(X_expanded.shape[0], len(cols), dtype=torch.bool, device=X_expanded.device)
+        counted = [m for m, j in enumerate(cols) if slots[j][0] is not None]
+        if counted:
+            count_cols = torch.tensor([slots[cols[m]][0] for m in counted], device=X_expanded.device)
+            obj_idx = torch.tensor([slots[cols[m]][1] for m in counted], device=X_expanded.device, dtype=X_expanded.dtype)
+            valid[:, counted] = X_expanded[:, count_cols] > obj_idx.unsqueeze(0)
+        return valid
 
 
     # ---------- small utilities ----------
@@ -464,5 +515,10 @@ class PreprocessingPipeline:
         if n_features_exp != self.output_dim:
             raise RuntimeError(
                 "Normalization stats feature count/order does not match expanded feature map."
+            )
+        if bool(stats_meta.get("padding_from_counts", False)) != self.padding_from_counts:
+            raise RuntimeError(
+                "Normalization stats were fitted with a different preprocess.padding_from_counts setting; "
+                "refit them (and change data.label)."
             )
         return stats

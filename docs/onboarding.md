@@ -82,3 +82,9 @@ Your wandb key for cluster jobs lives in a Kubernetes secret named `zz-c2v-wandb
   mlflow's file store, so use `logger=wandb` (the k8s train stage does) or `logger=csv`.
 - NRP rejects memory limits above 1.2× the request; `k8s_jobs.py` handles it.
 - Finished Jobs disappear after their TTL (3 days); pod logs stay in `/data/logs/jobs/`.
+- **Padding and real zeros.** The EOS particle configs (`t2_puppi_kmax`, `t2_puppi_weighted`) give every
+  section with slots a count (`count: true`) and set `preprocess.padding_from_counts: true`: padding is what
+  lies beyond the count, a real zero (PuppiW = 0, phi = 0) is scaled like any other value, and the padding
+  mask covers leptons and photons too. The HF pilot (`hf_pilot_t2_weighted`, label v3) was built the old way
+  and stays so: electrons, muons and photons have no count there (their 24 slots are never masked), and
+  every exact zero is treated as padding. Do not compare numbers across the two conventions.

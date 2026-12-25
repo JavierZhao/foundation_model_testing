@@ -24,7 +24,8 @@ tags: ["collide2v", "tinyTransformer", "18class", "T2", "particles"]
 data:
   train_val_test_split_per_class: [80_000, 10_000, 10_000]
   # change the label whenever any data or preprocess setting below changes
-  label: "t2_puppi_all_k8192_cap100k_v1"
+  # v2 (nothing was built under v1): counts for electrons, muons and photons; padding_from_counts
+  label: "t2_puppi_all_k8192_cap100k_v2"
   max_tokens: null   # e.g. {particles: 2048} to train at smaller k on the same files
   # batch_size (2048) is inherited from the high-level setup; full attention at ~8k tokens needs a
   # far smaller per-GPU batch. Set it for the model/GPU before training.
@@ -87,7 +88,7 @@ data:
         - FullReco_Electron_D0
         - FullReco_Electron_DZ
       topk: 8
-      count: false
+      count: true    # the padding mask and the preprocessing need it (padding_from_counts)
 
     muons:
       cols:
@@ -99,7 +100,7 @@ data:
         - FullReco_MuonTight_D0
         - FullReco_MuonTight_DZ
       topk: 8
-      count: false
+      count: true    # the padding mask and the preprocessing need it (padding_from_counts)
 
     photons:
       cols:
@@ -109,7 +110,7 @@ data:
         - FullReco_PhotonTight_EhadOverEem
         - FullReco_PhotonTight_IsolationVarRhoCorr
       topk: 8
-      count: false
+      count: true    # the padding mask and the preprocessing need it (padding_from_counts)
 
     puppi_met:
       cols:
@@ -123,6 +124,8 @@ data:
 
 preprocess:
   enabled: true
+  # padding comes from the counts, so real zeros (PuppiW = 0 is common here) are scaled as values
+  padding_from_counts: true
   fit_num_files_per_class: 1
   # fit matrix = 18 classes x events x ~82k features x 4 B: 500 -> ~3 GB (2000 would be ~12 GB)
   fit_max_events_per_file: 500

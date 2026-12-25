@@ -3,6 +3,12 @@ mode: fit_and_apply      # or apply_only or fit_only
 fit_num_files_per_class: 5
 fit_max_events_per_file: null   # cap events per file for the normalization fit (null = all); use ~2000 at particle level
 fit_seed: 0                     # seed for that event subsample
+# false (original): the scalers and the phi expansion take every exact zero for padding, so a real zero
+# (PuppiW = 0, phi = 0, zero mass) is left at 0 and looks like padding.
+# true: padding is what lies beyond each section's count; real zeros are scaled like any other value and
+# padded slots come out as exact zeros (one-hot columns included). Needs `count: true` for every section
+# with topk slots. Changing it changes the arrays: change data.label.
+padding_from_counts: false
 
 # Preprocessing transformation methods: identity, log1p, trig, onehot
 feature_transforms:

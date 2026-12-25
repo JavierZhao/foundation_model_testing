@@ -18,20 +18,30 @@ def _subsample_for_fit(valid: torch.Tensor, max_values: int = MAX_FIT_VALUES) ->
     return valid[idx]
 
 
+def _real(x: torch.Tensor, valid: Optional[torch.Tensor]) -> torch.Tensor:
+    """Which entries are real values. With ``valid`` (bool, same shape as x: True for real objects,
+    from the section's count) a real zero is a value like any other. Without it, the original
+    convention: every exact zero is taken to be padding."""
+    return (x != 0.0) if valid is None else valid
+
+
 ##########################################
 # Base Class
 ##########################################
 
 class NormalizerBase:
-    def fit(self, x: torch.Tensor):
+    """``valid`` (optional, bool, same shape as x) marks real entries; padded entries are left out of
+    the fit and stay exactly 0 in the output. Without it, see ``_real``."""
+
+    def fit(self, x: torch.Tensor, valid: Optional[torch.Tensor] = None):
         raise NotImplementedError
 
-    def transform(self, x: torch.Tensor) -> torch.Tensor:
+    def transform(self, x: torch.Tensor, valid: Optional[torch.Tensor] = None) -> torch.Tensor:
         raise NotImplementedError
 
-    def fit_transform(self, x: torch.Tensor) -> torch.Tensor:
-        self.fit(x)
-        return self.transform(x)
+    def fit_transform(self, x: torch.Tensor, valid: Optional[torch.Tensor] = None) -> torch.Tensor:
+        self.fit(x, valid)
+        return self.transform(x, valid)
 
     def state_dict(self) -> Dict:
         raise NotImplementedError
@@ -50,8 +60,8 @@ class StandardScaler(NormalizerBase):
         self.std: Optional[torch.Tensor] = None
         self.epsilon = epsilon
 
-    def fit(self, x: torch.Tensor):
-        mask = x != 0.0
+    def fit(self, x: torch.Tensor, valid: Optional[torch.Tensor] = None):
+        mask = _real(x, valid)
         valid = _subsample_for_fit(x[mask])
         if valid.numel() > 0:
             self.mean = valid.mean(dim=0)
@@ -60,8 +70,8 @@ class StandardScaler(NormalizerBase):
             self.mean = torch.tensor(0.0, device=x.device)
             self.std = torch.tensor(1.0, device=x.device)
 
-    def transform(self, x: torch.Tensor) -> torch.Tensor:
-        mask = x != 0.0
+    def transform(self, x: torch.Tensor, valid: Optional[torch.Tensor] = None) -> torch.Tensor:
+        mask = _real(x, valid)
         x_new = torch.zeros_like(x)
         if mask.any():
             x_new[mask] = (x[mask] - self.mean) / self.std
@@ -85,8 +95,8 @@ class RobustScaler(NormalizerBase):
         self.iqr: Optional[torch.Tensor] = None
         self.epsilon = epsilon
 
-    def fit(self, x: torch.Tensor):
-        mask = x != 0.0
+    def fit(self, x: torch.Tensor, valid: Optional[torch.Tensor] = None):
+        mask = _real(x, valid)
         valid = _subsample_for_fit(x[mask])
         if valid.numel() > 0:
             self.median = valid.median(dim=0).values
@@ -108,8 +118,8 @@ class RobustScaler(NormalizerBase):
             self.median = torch.tensor(0.0, device=x.device)
             self.iqr = torch.tensor(1.0, device=x.device)
 
-    def transform(self, x: torch.Tensor) -> torch.Tensor:
-        mask = x != 0.0
+    def transform(self, x: torch.Tensor, valid: Optional[torch.Tensor] = None) -> torch.Tensor:
+        mask = _real(x, valid)
         x_new = torch.zeros_like(x)
         if mask.any():
             x_new[mask] = (x[mask] - self.median) / self.iqr
@@ -133,12 +143,18 @@ class MinMaxScaler(NormalizerBase):
         self.max = None
         self.epsilon = epsilon
 
-    def fit(self, x: torch.Tensor):
-        self.min = x.min(dim=0).values
-        self.max = x.max(dim=0).values
+    def fit(self, x: torch.Tensor, valid: Optional[torch.Tensor] = None):
+        # without ``valid`` every entry counts, padding included (original behaviour)
+        vals = x if valid is None else x[valid]
+        if vals.numel() == 0:
+            self.min, self.max = torch.tensor(0.0, device=x.device), torch.tensor(1.0, device=x.device)
+            return
+        self.min = vals.min(dim=0).values
+        self.max = vals.max(dim=0).values
 
-    def transform(self, x: torch.Tensor) -> torch.Tensor:
-        return (x - self.min) / (self.max - self.min + self.epsilon)
+    def transform(self, x: torch.Tensor, valid: Optional[torch.Tensor] = None) -> torch.Tensor:
+        out = (x - self.min) / (self.max - self.min + self.epsilon)
+        return out if valid is None else torch.where(valid, out, torch.zeros_like(out))
 
     def state_dict(self) -> Dict:
         return {"min": self.min, "max": self.max}
@@ -155,10 +171,10 @@ class IdentityScaler(NormalizerBase):
     def __init__(self, epsilon: float = 1e-6):
         self.epsilon = epsilon
 
-    def fit(self, x: torch.Tensor):
+    def fit(self, x: torch.Tensor, valid: Optional[torch.Tensor] = None):
         pass
 
-    def transform(self, x: torch.Tensor) -> torch.Tensor:
+    def transform(self, x: torch.Tensor, valid: Optional[torch.Tensor] = None) -> torch.Tensor:
         return x
 
     def state_dict(self) -> Dict:
