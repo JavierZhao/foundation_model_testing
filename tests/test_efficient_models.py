@@ -228,6 +228,28 @@ def test_end_to_end_padded_slots_ignored(name):
     assert torch.allclose(net(x2)[:2], out[:2], atol=1e-5)
 
 
+def test_count_only_section_reaches_the_model_through_the_event_token():
+    """data.max_tokens={particles: count}: no particle tokens, but the model still sees the particle count."""
+    from src.data.feature_slicing import slice_feature_map
+    from src.models.components.transformer import TinyTransformer
+
+    k = 8
+    idx, fm = slice_feature_map(_fm(k), {"particles": "count"})
+    x = _event_batch(k)[:, torch.from_numpy(idx)]
+    assert x.shape[1] == 3  # count, met, met phi
+    tz = COLLIDE2VTokenizer(fm, d_model=16, use_padding_mask=True, count_norm=CN)
+    tokens, mask = tz(x)
+    assert tokens.shape == (4, 2, 16) and mask.all()  # event token + met
+    assert tz.token_coords(x).shape == (4, 2, 2)
+    torch.manual_seed(0)
+    net = TinyTransformer(feature_map=fm, d_model=16, n_heads=2, num_layers=1, d_ff=32, dropout=0.0,
+                          num_classes=3, use_padding_mask=True, count_norm=CN).eval()
+    out = net(x)
+    assert out.shape == (4, 3) and torch.isfinite(out).all()
+    x2 = x.clone(); x2[:, 0] = x2[:, 0] + 0.5  # a different particle count changes the output
+    assert not torch.allclose(net(x2), out)
+
+
 def test_tiny_transformer_forward_tokens_matches_forward():
     k = 8
     for upm in (False, True):

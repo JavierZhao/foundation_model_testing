@@ -28,6 +28,10 @@ def slice_feature_map(
     ``0`` drops the section altogether, its count column included, so the model gets no input
     from it (``{"particles": 0}``: jets, leptons, photons and MET only). At least one section
     must remain.
+
+    ``"count"`` drops the section's objects but keeps its count column (``{"particles": "count"}``:
+    the model sees how many particles there are, and nothing else about them). The section stays
+    in the feature map with ``topk`` 0. Only for sections that have a count.
     """
     if not max_tokens:
         return None, feature_map
@@ -46,10 +50,17 @@ def slice_feature_map(
         width = len(sec["columns"])
         new_sec = deepcopy(sec)
 
-        if name in max_tokens and int(max_tokens[name]) == 0:
+        spec = max_tokens.get(name)
+        count_only = isinstance(spec, str) and spec.strip().lower() == "count"
+        if count_only:
+            if not has_count or topk is None:
+                raise ValueError(f"max_tokens[{name!r}] = 'count', but section {name} has no count column")
+            cols = [start + int(topk) * width]  # count sits after all topk objects
+            new_sec["topk"] = 0
+        elif spec is not None and int(spec) == 0:
             continue  # section dropped: no columns, no feature-map entry
-        if name in max_tokens and topk is not None:
-            k = int(max_tokens[name])
+        elif spec is not None and topk is not None:
+            k = int(spec)
             if k < 0:
                 raise ValueError(f"max_tokens[{name!r}] must be 0 (drop the section) or positive, got {k}")
             k = min(k, int(topk))

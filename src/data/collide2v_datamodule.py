@@ -78,7 +78,7 @@ class COLLIDE2VDataModule(LightningDataModule):
         to_classify: Optional[List[str]] = None,
         process_to_folder: Optional[Dict[str, Any]] = None,
         bin_weights: Optional[Dict[str, Any]] = None,
-        max_tokens: Optional[Dict[str, int]] = None,
+        max_tokens: Optional[Dict[str, Any]] = None,
         shuffle_buffer_size: int = 100_000,
         interleave_files: int = 1,
     ):

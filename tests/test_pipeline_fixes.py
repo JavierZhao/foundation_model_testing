@@ -338,6 +338,18 @@ def test_interleaved_files_same_samples_mixed_order(tmp_path):
     assert len({file_of(v) for v, _ in seq[:5]}) == 1   # sequential: one file at a time
 
 
+def test_slice_feature_map_count_keeps_only_the_count():
+    fm = _expanded_fm(6)
+    idx, new = slice_feature_map(fm, {"particles": "count"})
+    assert idx.tolist() == [18, 19, 20]  # the particle count (col 18), then met; no particle slot
+    assert new["particles"]["topk"] == 0 and new["particles"]["count"] is True
+    assert (new["particles"]["start"], new["particles"]["end"]) == (0, 1)
+    assert (new["met"]["start"], new["met"]["end"]) == (1, 3)
+    assert fm["particles"]["topk"] == 6  # the input map is not modified
+    with pytest.raises(ValueError):
+        slice_feature_map(fm, {"met": "count"})  # met has no count column
+
+
 @pytest.mark.parametrize("interleave_files", [1, 18])
 def test_per_class_limit_does_not_depend_on_num_workers(tmp_path, interleave_files):
     """Classes with fewer files than workers must still deliver their full per-class limit."""
