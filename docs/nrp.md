@@ -21,6 +21,10 @@ Jobs log to wandb (project `collide2v`, your default entity; `--logger csv` to o
 the secret `zz-c2v-wandb-<owner>` (see `docs/onboarding.md`), and write a progress file for the status page.
 GPUs: the default request is the generic `nvidia.com/gpu`; A100s need `--gpu-resource nvidia.com/a100`
 (namespace quota 18, shared; at most 4 per person, enforced by `--apply`, `--a100-cap` to change). Pod logs are copied to `/data/logs/jobs/<job>[-<index>].log`.
+The generic request can land on an older GPU family (for example a TITAN RTX). Those have no bf16 convolution, so
+PHAT-JeT and the sliding window (which use a convolution) fail there with `unable to find an engine to execute this
+computation` under the default `precision: bf16-mixed`. For a function check on a generic GPU add `trainer.precision=32`;
+runs that are compared with each other go on A100s anyway.
 
 ## One-time setup
 
